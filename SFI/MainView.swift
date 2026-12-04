@@ -109,12 +109,9 @@ struct MainView: View {
             page.contentView
                 .navigationTitle(page.title)
                 .toolbar {
-                    if remoteControlInToolbar, environments.remoteServer != nil || !remoteServers.isEmpty {
-                        ToolbarItem(placement: .topBarLeading) {
+                    ToolbarItem(placement: .topBarLeading) {
+                        if remoteControlInToolbar, environments.remoteServer != nil || !remoteServers.isEmpty {
                             remoteControlPicker
-                        }
-                        if #available(iOS 26.0, *) {
-                            ToolbarSpacer(.fixed, placement: .topBarLeading)
                         }
                     }
                     ToolbarItem(placement: .topBarLeading) {
