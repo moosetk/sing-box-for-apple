@@ -220,4 +220,3 @@ EOF
 }
 
 build_deb /var/jb iphoneos-arm64
-build_deb "" iphoneos-arm64e
