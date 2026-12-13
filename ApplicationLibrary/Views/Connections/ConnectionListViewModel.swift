@@ -10,14 +10,14 @@ public class ConnectionDataModel {
     public private(set) var filteredConnections: [Connection] = []
     public private(set) var isLoading = true
 
-    private let commandClient: CommandClient
+    private let commandClient: Library.CommandClient
     @PerceptionIgnored var searchText = "" {
         didSet {
             updateFilteredConnections()
         }
     }
 
-    init(commandClient: CommandClient) {
+    init(commandClient: Library.CommandClient) {
         self.commandClient = commandClient
     }
 
@@ -51,7 +51,7 @@ public class ConnectionDataModel {
         }
     }
 
-    private static func convertConnections(_ goConnections: [LibboxConnection]) -> [Connection] {
+    private static func convertConnections(_ goConnections: [Libbox.Connection]) -> [Connection] {
         var connections = [Connection]()
         for goConnection in goConnections {
             if goConnection.outboundType == "dns" {
@@ -62,7 +62,7 @@ public class ConnectionDataModel {
                 closedAt = Date(timeIntervalSince1970: Double(goConnection.closedAt) / 1000)
             }
             connections.append(Connection(
-                id: goConnection.id_,
+                id: goConnection.id,
                 inbound: goConnection.inbound,
                 inboundType: goConnection.inboundType,
                 ipVersion: goConnection.ipVersion,
@@ -70,7 +70,7 @@ public class ConnectionDataModel {
                 source: goConnection.source,
                 destination: goConnection.destination,
                 domain: goConnection.domain,
-                displayDestination: goConnection.displayDestination(),
+                displayDestination: goConnection.displayDestination,
                 protocolName: goConnection.protocol,
                 user: goConnection.user,
                 fromOutbound: goConnection.fromOutbound,
@@ -83,7 +83,7 @@ public class ConnectionDataModel {
                 rule: goConnection.rule,
                 outbound: goConnection.outbound,
                 outboundType: goConnection.outboundType,
-                chain: goConnection.chain()!.toArray()
+                chain: goConnection.chain
             ))
         }
         return connections
@@ -123,7 +123,7 @@ public class ConnectionListViewModel: BaseViewModel {
         }
     }
 
-    public let commandClient = CommandClient([.connections])
+    public let commandClient = Library.CommandClient([.connections])
     @PerceptionIgnored public private(set) var dataModel: ConnectionDataModel!
 
     @PerceptionIgnored private var connectTask: Task<Void, Never>?
