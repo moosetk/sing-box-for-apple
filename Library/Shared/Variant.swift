@@ -16,7 +16,7 @@ public enum Variant {
         public static let applicationName = "SFT"
     #endif
 
-    public static let isBeta = LibboxVersion().contains("-")
+    public static let isBeta = version().contains("-")
 
     #if DEBUG
         public static let inDebug = true
@@ -24,10 +24,16 @@ public enum Variant {
         public static let inDebug = false
     #endif
 
+    #if os(macOS) || DEBUG || JAILBREAK || TESTFLIGHT
+        public static let underAppStore = false
+    #else
+        public static let underAppStore = true
+    #endif
+
     #if os(iOS)
         public static var debugNoIOS26 = false
         public static var debugNoIOS18 = false
     #endif
 
-    public static let screenshotMode = ProcessInfo.processInfo.arguments.contains("-FASTLANE_SNAPSHOT")
+    public static let screenshotMode = Foundation.ProcessInfo.processInfo.arguments.contains("-FASTLANE_SNAPSHOT")
 }

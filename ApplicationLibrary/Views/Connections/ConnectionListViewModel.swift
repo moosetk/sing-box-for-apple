@@ -1,54 +1,34 @@
-import Combine
 import Libbox
 import Library
+import Perception
 import SwiftUI
 
 @MainActor
-public class ConnectionDataModel: ObservableObject {
-    @Published public private(set) var connections: [Connection] = []
-    @Published public private(set) var filteredConnections: [Connection] = []
-    @Published public private(set) var isLoading = true
+@Perceptible
+public class ConnectionDataModel {
+    public private(set) var connections: [Connection] = []
+    public private(set) var filteredConnections: [Connection] = []
+    public private(set) var isLoading = true
 
-    private let commandClient: CommandClient
-    private var searchText: String
-    private var cancellables = Set<AnyCancellable>()
+    private let commandClient: Library.CommandClient
+    @PerceptionIgnored var searchText = "" {
+        didSet {
+            updateFilteredConnections()
+        }
+    }
 
-    init(commandClient: CommandClient, viewModel: ConnectionListViewModel) {
+    init(commandClient: Library.CommandClient) {
         self.commandClient = commandClient
-        searchText = viewModel.searchText
+    }
 
-        viewModel.$connectionStateFilter
-            .sink { [weak self] filter in
-                guard let self else { return }
-                self.commandClient.connectionStateFilter = filter
-                self.commandClient.filterConnectionsNow()
+    func observe() async {
+        for await connections in Perceptions({ [commandClient] in
+            commandClient.connections.map { ConnectionDataModel.convertConnections($0) }
+        }) {
+            if let connections {
+                setConnections(connections)
             }
-            .store(in: &cancellables)
-
-        viewModel.$connectionSort
-            .sink { [weak self] sort in
-                guard let self else { return }
-                self.commandClient.connectionSort = sort
-                self.commandClient.filterConnectionsNow()
-            }
-            .store(in: &cancellables)
-
-        viewModel.$searchText
-            .dropFirst()
-            .sink { [weak self] searchText in
-                guard let self else { return }
-                self.searchText = searchText
-                self.updateFilteredConnections()
-            }
-            .store(in: &cancellables)
-
-        commandClient.$connections
-            .compactMap { $0 }
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] connections in
-                self?.setConnections(connections)
-            }
-            .store(in: &cancellables)
+        }
     }
 
     func finishLoading() {
@@ -57,8 +37,8 @@ public class ConnectionDataModel: ObservableObject {
         }
     }
 
-    private func setConnections(_ goConnections: [LibboxConnection]) {
-        connections = convertConnections(goConnections)
+    private func setConnections(_ connections: [Connection]) {
+        self.connections = connections
         updateFilteredConnections()
         finishLoading()
     }
@@ -71,7 +51,7 @@ public class ConnectionDataModel: ObservableObject {
         }
     }
 
-    private func convertConnections(_ goConnections: [LibboxConnection]) -> [Connection] {
+    private static func convertConnections(_ goConnections: [Libbox.Connection]) -> [Connection] {
         var connections = [Connection]()
         for goConnection in goConnections {
             if goConnection.outboundType == "dns" {
@@ -82,7 +62,7 @@ public class ConnectionDataModel: ObservableObject {
                 closedAt = Date(timeIntervalSince1970: Double(goConnection.closedAt) / 1000)
             }
             connections.append(Connection(
-                id: goConnection.id_,
+                id: goConnection.id,
                 inbound: goConnection.inbound,
                 inboundType: goConnection.inboundType,
                 ipVersion: goConnection.ipVersion,
@@ -90,7 +70,7 @@ public class ConnectionDataModel: ObservableObject {
                 source: goConnection.source,
                 destination: goConnection.destination,
                 domain: goConnection.domain,
-                displayDestination: goConnection.displayDestination(),
+                displayDestination: goConnection.displayDestination,
                 protocolName: goConnection.protocol,
                 user: goConnection.user,
                 fromOutbound: goConnection.fromOutbound,
@@ -103,7 +83,7 @@ public class ConnectionDataModel: ObservableObject {
                 rule: goConnection.rule,
                 outbound: goConnection.outbound,
                 outboundType: goConnection.outboundType,
-                chain: goConnection.chain()!.toArray()
+                chain: goConnection.chain
             ))
         }
         return connections
@@ -111,12 +91,20 @@ public class ConnectionDataModel: ObservableObject {
 }
 
 @MainActor
+@Perceptible
 public class ConnectionListViewModel: BaseViewModel {
-    @Published public var searchText = ""
-    @Published public var isSearching = false
-
-    @Published public var connectionStateFilter: ConnectionStateFilter {
+    public var searchText = "" {
         didSet {
+            dataModel.searchText = searchText
+        }
+    }
+
+    public var isSearching = false
+
+    public var connectionStateFilter: ConnectionStateFilter {
+        didSet {
+            commandClient.connectionStateFilter = connectionStateFilter
+            commandClient.filterConnectionsNow()
             saveStateFilterTask?.cancel()
             saveStateFilterTask = Task {
                 await SharedPreferences.connectionStateFilter.set(connectionStateFilter.rawValue)
@@ -124,8 +112,10 @@ public class ConnectionListViewModel: BaseViewModel {
         }
     }
 
-    @Published public var connectionSort: ConnectionSort {
+    public var connectionSort: ConnectionSort {
         didSet {
+            commandClient.connectionSort = connectionSort
+            commandClient.filterConnectionsNow()
             saveSortTask?.cancel()
             saveSortTask = Task {
                 await SharedPreferences.connectionSort.set(connectionSort.rawValue)
@@ -133,18 +123,18 @@ public class ConnectionListViewModel: BaseViewModel {
         }
     }
 
-    public let commandClient = CommandClient([.connections])
-    public private(set) var dataModel: ConnectionDataModel!
+    public let commandClient = Library.CommandClient([.connections])
+    @PerceptionIgnored public private(set) var dataModel: ConnectionDataModel!
 
-    private var connectTask: Task<Void, Never>?
-    private var saveStateFilterTask: Task<Void, Never>?
-    private var saveSortTask: Task<Void, Never>?
+    @PerceptionIgnored private var connectTask: Task<Void, Never>?
+    @PerceptionIgnored private var saveStateFilterTask: Task<Void, Never>?
+    @PerceptionIgnored private var saveSortTask: Task<Void, Never>?
 
     override public init() {
         connectionStateFilter = .active
         connectionSort = .byDate
         super.init()
-        dataModel = ConnectionDataModel(commandClient: commandClient, viewModel: self)
+        dataModel = ConnectionDataModel(commandClient: commandClient)
     }
 
     public func toggleSearch() {

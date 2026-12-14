@@ -1,11 +1,13 @@
 import Foundation
 import Libbox
 import Library
+import Perception
 import SwiftUI
 
 @MainActor
+@Perceptible
 public final class OverviewViewModel: BaseViewModel {
-    @Published public var reasserting = false
+    public var reasserting = false
 
     public func switchProfile(_ profileID: Int64, profile: ExtensionProfile, environments: ExtensionEnvironments) async {
         await SharedPreferences.selectedProfileID.set(profileID)
@@ -25,7 +27,7 @@ public final class OverviewViewModel: BaseViewModel {
         do {
             await SharedPreferences.systemProxyEnabled.set(enabled)
             if enabled {
-                try LibboxNewStandaloneCommandClient()!.setSystemProxyEnabled(enabled)
+                try newStandaloneCommandClient()!.setSystemProxyEnabled(enabled)
             } else {
                 await MainActor.run { reasserting = true }
                 try await profile.restart()

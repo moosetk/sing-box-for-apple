@@ -2,6 +2,7 @@ import Foundation
 import Libbox
 import Library
 import Network
+import Perception
 import SwiftUI
 
 public enum MaxRuntimeOption: Int, CaseIterable, Identifiable {
@@ -18,21 +19,22 @@ public enum MaxRuntimeOption: Int, CaseIterable, Identifiable {
 }
 
 @MainActor
+@Perceptible
 public final class NetworkQualityViewModel: BaseViewModel, OutboundSelectable {
-    @Published public var phase: Int32 = -1
-    @Published public var idleLatencyMs: Int32 = 0
-    @Published public var downloadCapacity: Int64 = 0
-    @Published public var uploadCapacity: Int64 = 0
-    @Published public var downloadRPM: Int32 = 0
-    @Published public var uploadRPM: Int32 = 0
-    @Published public var downloadCapacityAccuracy: Int32 = 0
-    @Published public var uploadCapacityAccuracy: Int32 = 0
-    @Published public var downloadRPMAccuracy: Int32 = 0
-    @Published public var uploadRPMAccuracy: Int32 = 0
-    @Published public var isRunning = false
-    @Published public var selectedOutbound: String = ""
+    public var phase: Int32 = -1
+    public var idleLatencyMs: Int32 = 0
+    public var downloadCapacity: Int64 = 0
+    public var uploadCapacity: Int64 = 0
+    public var downloadRPM: Int32 = 0
+    public var uploadRPM: Int32 = 0
+    public var downloadCapacityAccuracy: Int32 = 0
+    public var uploadCapacityAccuracy: Int32 = 0
+    public var downloadRPMAccuracy: Int32 = 0
+    public var uploadRPMAccuracy: Int32 = 0
+    public var isRunning = false
+    public var selectedOutbound: String = ""
 
-    @Published public var configURL: String = LibboxNetworkQualityDefaultConfigURL {
+    public var configURL: String = NetworkQualityDefaultConfigURL {
         didSet {
             guard !isLoadingPreferences else { return }
             saveConfigURLTask?.cancel()
@@ -44,7 +46,7 @@ public final class NetworkQualityViewModel: BaseViewModel, OutboundSelectable {
         }
     }
 
-    @Published public var serial: Bool = false {
+    public var serial: Bool = false {
         didSet {
             guard !isLoadingPreferences else { return }
             Task {
@@ -53,7 +55,7 @@ public final class NetworkQualityViewModel: BaseViewModel, OutboundSelectable {
         }
     }
 
-    @Published public var http3: Bool = false {
+    public var http3: Bool = false {
         didSet {
             guard !isLoadingPreferences else { return }
             Task {
@@ -62,7 +64,7 @@ public final class NetworkQualityViewModel: BaseViewModel, OutboundSelectable {
         }
     }
 
-    @Published public var maxRuntime: MaxRuntimeOption = .thirty {
+    public var maxRuntime: MaxRuntimeOption = .thirty {
         didSet {
             guard !isLoadingPreferences else { return }
             Task {
@@ -71,11 +73,11 @@ public final class NetworkQualityViewModel: BaseViewModel, OutboundSelectable {
         }
     }
 
-    private var isLoadingPreferences = false
-    private var saveConfigURLTask: Task<Void, Never>?
-    private var standaloneTest: LibboxNetworkQualityTest?
-    private var nqSession: LibboxNetworkQualityTestSession?
-    private var runningTask: Task<Void, Never>?
+    @PerceptionIgnored private var isLoadingPreferences = false
+    @PerceptionIgnored private var saveConfigURLTask: Task<Void, Never>?
+    @PerceptionIgnored private var standaloneTest: NetworkQualityTest?
+    @PerceptionIgnored private var nqSession: NetworkQualityTestSession?
+    @PerceptionIgnored private var runningTask: Task<Void, Never>?
     public func loadPreferences() async {
         isLoadingPreferences = true
         let savedURL = await SharedPreferences.nqConfigURL.get()
@@ -142,9 +144,13 @@ public final class NetworkQualityViewModel: BaseViewModel, OutboundSelectable {
             Task { [weak self] in
                 do {
                     let session = try await Task.detached {
-                        try CommandTarget.standaloneClient().startNetworkQualityTest(configURL, outboundTag: outboundTag, serial: serial, maxRuntimeSeconds: maxRuntimeSeconds, http3: http3, handler: handler)
+                        try CommandTarget.standaloneClient().startNetworkQualityTest(configURL, outboundTag, serial, maxRuntimeSeconds, http3, handler)
                     }.value
-                    self?.nqSession = session
+                    guard let self, self.isRunning else {
+                        try? session?.close()
+                        return
+                    }
+                    self.nqSession = session
                 } catch {
                     guard let self else { return }
                     self.isRunning = false
@@ -152,10 +158,10 @@ public final class NetworkQualityViewModel: BaseViewModel, OutboundSelectable {
                 }
             }
         } else {
-            let test = LibboxNewNetworkQualityTest()!
+            let test = newNetworkQualityTest()!
             standaloneTest = test
             let handler = TestHandler(self)
-            test.start(configURL, serial: serial, maxRuntimeSeconds: maxRuntimeSeconds, http3: http3, handler: handler)
+            test.start(configURL, serial, maxRuntimeSeconds, http3, handler)
         }
     }
 
@@ -172,6 +178,12 @@ public final class NetworkQualityViewModel: BaseViewModel, OutboundSelectable {
         self.uploadRPMAccuracy = uploadRPMAccuracy
     }
 
+    deinit {
+        try? nqSession?.close()
+        runningTask?.cancel()
+        standaloneTest?.cancel()
+    }
+
     public func cancel() {
         try? nqSession?.close()
         nqSession = nil
@@ -182,45 +194,24 @@ public final class NetworkQualityViewModel: BaseViewModel, OutboundSelectable {
         isRunning = false
     }
 
-    private final class TestHandler: NSObject, LibboxNetworkQualityTestHandlerProtocol, @unchecked Sendable {
+    private final class TestHandler: NetworkQualityTestHandler, @unchecked Sendable {
         private weak var viewModel: NetworkQualityViewModel?
 
         init(_ viewModel: NetworkQualityViewModel?) {
             self.viewModel = viewModel
         }
 
-        func onProgress(_ progress: LibboxNetworkQualityProgress?) {
-            guard let progress else { return }
-            let phase = progress.phase
-            let idleLatencyMs = progress.idleLatencyMs
-            let downloadCapacity = progress.downloadCapacity
-            let uploadCapacity = progress.uploadCapacity
-            let downloadRPM = progress.downloadRPM
-            let uploadRPM = progress.uploadRPM
-            let downloadCapacityAccuracy = progress.downloadCapacityAccuracy
-            let uploadCapacityAccuracy = progress.uploadCapacityAccuracy
-            let downloadRPMAccuracy = progress.downloadRPMAccuracy
-            let uploadRPMAccuracy = progress.uploadRPMAccuracy
+        func onProgress(_ progress: NetworkQualityProgress) {
             DispatchQueue.main.async { [self] in
                 guard let viewModel, viewModel.isRunning else { return }
-                viewModel.applyMetrics(phase: phase, idleLatencyMs: idleLatencyMs, downloadCapacity: downloadCapacity, uploadCapacity: uploadCapacity, downloadRPM: downloadRPM, uploadRPM: uploadRPM, downloadCapacityAccuracy: downloadCapacityAccuracy, uploadCapacityAccuracy: uploadCapacityAccuracy, downloadRPMAccuracy: downloadRPMAccuracy, uploadRPMAccuracy: uploadRPMAccuracy)
+                viewModel.applyMetrics(phase: progress.phase, idleLatencyMs: progress.idleLatencyMs, downloadCapacity: progress.downloadCapacity, uploadCapacity: progress.uploadCapacity, downloadRPM: progress.downloadRPM, uploadRPM: progress.uploadRPM, downloadCapacityAccuracy: progress.downloadCapacityAccuracy, uploadCapacityAccuracy: progress.uploadCapacityAccuracy, downloadRPMAccuracy: progress.downloadRPMAccuracy, uploadRPMAccuracy: progress.uploadRPMAccuracy)
             }
         }
 
-        func onResult(_ result: LibboxNetworkQualityResult?) {
-            guard let result else { return }
-            let idleLatencyMs = result.idleLatencyMs
-            let downloadCapacity = result.downloadCapacity
-            let uploadCapacity = result.uploadCapacity
-            let downloadRPM = result.downloadRPM
-            let uploadRPM = result.uploadRPM
-            let downloadCapacityAccuracy = result.downloadCapacityAccuracy
-            let uploadCapacityAccuracy = result.uploadCapacityAccuracy
-            let downloadRPMAccuracy = result.downloadRPMAccuracy
-            let uploadRPMAccuracy = result.uploadRPMAccuracy
+        func onResult(_ result: NetworkQualityResult) {
             DispatchQueue.main.async { [self] in
                 guard let viewModel, viewModel.isRunning else { return }
-                viewModel.applyMetrics(phase: LibboxNetworkQualityPhaseDone, idleLatencyMs: idleLatencyMs, downloadCapacity: downloadCapacity, uploadCapacity: uploadCapacity, downloadRPM: downloadRPM, uploadRPM: uploadRPM, downloadCapacityAccuracy: downloadCapacityAccuracy, uploadCapacityAccuracy: uploadCapacityAccuracy, downloadRPMAccuracy: downloadRPMAccuracy, uploadRPMAccuracy: uploadRPMAccuracy)
+                viewModel.applyMetrics(phase: NetworkQualityPhaseDone, idleLatencyMs: result.idleLatencyMs, downloadCapacity: result.downloadCapacity, uploadCapacity: result.uploadCapacity, downloadRPM: result.downloadRPM, uploadRPM: result.uploadRPM, downloadCapacityAccuracy: result.downloadCapacityAccuracy, uploadCapacityAccuracy: result.uploadCapacityAccuracy, downloadRPMAccuracy: result.downloadRPMAccuracy, uploadRPMAccuracy: result.uploadRPMAccuracy)
                 viewModel.isRunning = false
                 viewModel.nqSession = nil
                 viewModel.runningTask = nil
@@ -228,14 +219,14 @@ public final class NetworkQualityViewModel: BaseViewModel, OutboundSelectable {
             }
         }
 
-        func onError(_ message: String?) {
+        func onError(_ message: String) {
             DispatchQueue.main.async { [self] in
                 guard let viewModel, viewModel.isRunning else { return }
                 viewModel.isRunning = false
                 viewModel.nqSession = nil
                 viewModel.runningTask = nil
                 viewModel.standaloneTest = nil
-                if let message {
+                if !message.isEmpty {
                     viewModel.alert = AlertState(errorMessage: message)
                 }
             }

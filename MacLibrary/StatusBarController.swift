@@ -4,6 +4,7 @@ import CoreText
 import Foundation
 import Libbox
 import Library
+import Perception
 
 @MainActor
 public class StatusBarController: NSObject, NSMenuDelegate {
@@ -11,9 +12,9 @@ public class StatusBarController: NSObject, NSMenuDelegate {
     private var menuIcon: NSImage?
     private var isIconOnlyMode = true
     private let environments: ExtensionEnvironments
-    private var commandClient: CommandClient?
+    private var commandClient: Library.CommandClient?
+    private var speedObservation: Task<Void, Never>?
     private var cancellables = Set<AnyCancellable>()
-    private var statusCancellable: AnyCancellable?
     private var speedMode: MenuBarExtraSpeedMode = .enabled
     private var statusItemTitle: String?
     private var statusItemIsHighlighted = false
@@ -43,7 +44,7 @@ public class StatusBarController: NSObject, NSMenuDelegate {
     private var outboundOrderByGroup: [String: [String]] = [:]
     private var groupsItem: NSMenuItem?
     private var profilesItem: NSMenuItem?
-    private var currentGroups: [OutboundGroup] = []
+    private var currentGroups: [Library.OutboundGroup] = []
     private var isURLTestingAll = false
     private var urlTestingGroups = Set<String>()
 
@@ -112,6 +113,8 @@ public class StatusBarController: NSObject, NSMenuDelegate {
         statusItemTextModeSize = nil
         commandClient?.disconnect()
         commandClient = nil
+        speedObservation?.cancel()
+        speedObservation = nil
     }
 
     private func buildMenu() {
@@ -148,16 +151,15 @@ public class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     private func observeProfile() {
-        environments.$extensionProfile
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] profile in
-                self?.headerView?.updateProfile(profile)
-                self?.observeProfileStatus(profile)
-                self?.updateStatusItemConnected()
-                self?.updateCommandClient()
-                self?.updateGroupsVisibility()
+        Task { [weak self, environments] in
+            for await _ in Perceptions({ environments.extensionProfile?.status }) {
+                guard let self else { return }
+                self.headerView?.updateProfile(environments.extensionProfile)
+                self.updateStatusItemConnected()
+                self.updateCommandClient()
+                self.updateGroupsVisibility()
             }
-            .store(in: &cancellables)
+        }
 
         environments.profileUpdate
             .receive(on: DispatchQueue.main)
@@ -177,24 +179,12 @@ public class StatusBarController: NSObject, NSMenuDelegate {
             }
             .store(in: &cancellables)
 
-        environments.commandClient.$groups
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] groups in
-                self?.updateGroupsMenu(groups)
+        Task { [weak self, commandClient = environments.commandClient] in
+            for await groups in Perceptions({ commandClient.groups }) {
+                guard let self else { return }
+                self.updateGroupsMenu(groups)
             }
-            .store(in: &cancellables)
-    }
-
-    private func observeProfileStatus(_ profile: ExtensionProfile?) {
-        statusCancellable = nil
-        guard let profile else { return }
-        statusCancellable = profile.$status
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                self?.updateStatusItemConnected()
-                self?.updateCommandClient()
-                self?.updateGroupsVisibility()
-            }
+        }
     }
 
     private func updateStatusItemConnected() {
@@ -217,9 +207,9 @@ public class StatusBarController: NSObject, NSMenuDelegate {
         guard let submenu = profilesItem?.submenu else { return }
         submenu.removeAllItems()
 
-        let profileList: [ProfilePreview]
+        let profileList: [Library.ProfilePreview]
         do {
-            profileList = try await ProfileManager.list().map { ProfilePreview($0) }
+            profileList = try await ProfileManager.list().map { Library.ProfilePreview($0) }
         } catch {
             return
         }
@@ -246,7 +236,7 @@ public class StatusBarController: NSObject, NSMenuDelegate {
         }
     }
 
-    private func updateGroupsMenu(_ groups: [OutboundGroup]?) {
+    private func updateGroupsMenu(_ groups: [Library.OutboundGroup]?) {
         currentGroups = groups ?? []
         guard let submenu = groupsItem?.submenu else { return }
 
@@ -287,7 +277,7 @@ public class StatusBarController: NSObject, NSMenuDelegate {
         updateURLTestAvailability()
     }
 
-    private func rebuildGroupsMenu(_ selectableGroups: [OutboundGroup], submenu: NSMenu) {
+    private func rebuildGroupsMenu(_ selectableGroups: [Library.OutboundGroup], submenu: NSMenu) {
         submenu.removeAllItems()
         urlTestGroupViews.removeAll()
         groupMenuItems.removeAll()
@@ -329,7 +319,7 @@ public class StatusBarController: NSObject, NSMenuDelegate {
             urlTestGroupViews[group.tag] = groupURLTestView
 
             var outboundItemsByTag: [String: NSMenuItem] = [:]
-            var outboundData: [(OutboundGroupItem, NSMenuItem)] = []
+            var outboundData: [(Library.OutboundGroupItem, NSMenuItem)] = []
             var maxTagWidth: CGFloat = 0
             var maxDelayWidth: CGFloat = 0
 
@@ -389,14 +379,14 @@ public class StatusBarController: NSObject, NSMenuDelegate {
         }
     }
 
-    private func updateGroupMenuItems(_ selectableGroups: [OutboundGroup]) -> Bool {
+    private func updateGroupMenuItems(_ selectableGroups: [Library.OutboundGroup]) -> Bool {
         let font = NSFont.menuFont(ofSize: 0)
         let attrs: [NSAttributedString.Key: Any] = [.font: font]
 
         for group in selectableGroups {
             guard let outboundItemsByTag = groupOutboundItems[group.tag] else { return false }
 
-            var outboundData: [(OutboundGroupItem, NSMenuItem)] = []
+            var outboundData: [(Library.OutboundGroupItem, NSMenuItem)] = []
             var maxTagWidth: CGFloat = 0
             var maxDelayWidth: CGFloat = 0
 
@@ -469,7 +459,7 @@ public class StatusBarController: NSObject, NSMenuDelegate {
 
         Task {
             do {
-                try await LibboxNewStandaloneCommandClient()!.selectOutbound(groupTag, outboundTag: outboundTag)
+                try newStandaloneCommandClient()!.selectOutbound(groupTag, outboundTag)
             } catch {
                 showAlert(error: error)
             }
@@ -478,7 +468,7 @@ public class StatusBarController: NSObject, NSMenuDelegate {
 
     @objc private func closeAllConnections() {
         do {
-            try LibboxNewStandaloneCommandClient()!.closeConnections()
+            try newStandaloneCommandClient()!.closeConnections()
         } catch {
             showAlert(error: error)
         }
@@ -506,13 +496,14 @@ public class StatusBarController: NSObject, NSMenuDelegate {
         let shouldConnect = speedMode != .disabled && environments.extensionProfile?.status.isConnectedStrict == true
         if shouldConnect {
             if commandClient == nil {
-                commandClient = CommandClient(.status, localOnly: true)
-                commandClient!.statusPublisher
-                    .receive(on: DispatchQueue.main)
-                    .sink { [weak self] status in
-                        self?.updateSpeedDisplay(status: status)
+                let commandClient = Library.CommandClient(.status, localOnly: true)
+                self.commandClient = commandClient
+                speedObservation = Task { [weak self] in
+                    for await status in Perceptions({ commandClient.status }) {
+                        guard let self else { return }
+                        self.updateSpeedDisplay(status: status)
                     }
-                    .store(in: &cancellables)
+                }
             }
             commandClient!.connect()
         } else {
@@ -521,15 +512,15 @@ public class StatusBarController: NSObject, NSMenuDelegate {
         }
     }
 
-    private func updateSpeedDisplay(status: LibboxStatusMessage?) {
+    private func updateSpeedDisplay(status: StatusMessage?) {
         guard let statusItem, let button = statusItem.button else { return }
         let title: String
         if speedMode == .disabled || status == nil || !status!.trafficAvailable {
             title = ""
         } else if speedMode == .enabled {
-            title = "\(LibboxFormatBytes(status!.uplink))/s\n\(LibboxFormatBytes(status!.downlink))/s"
+            title = "\(formatBytes(status!.uplink))/s\n\(formatBytes(status!.downlink))/s"
         } else {
-            title = "\(LibboxFormatBytes(status!.uplink + status!.downlink))/s"
+            title = "\(formatBytes(status!.uplink + status!.downlink))/s"
         }
 
         let shouldUseIconOnly = title.isEmpty
@@ -553,15 +544,13 @@ public class StatusBarController: NSObject, NSMenuDelegate {
                     statusItem.length = max(image.size.width, NSStatusBar.system.thickness)
                 }
             }
-        } else if !shouldUseIconOnly {
-            if title != statusItemTitle {
-                statusItemTitle = title
-                button.image = renderStatusItemImage(
-                    title: title,
-                    highlighted: statusItemIsHighlighted,
-                    unified: speedMode == .unified
-                )
-            }
+        } else if !shouldUseIconOnly, title != statusItemTitle {
+            statusItemTitle = title
+            button.image = renderStatusItemImage(
+                title: title,
+                highlighted: statusItemIsHighlighted,
+                unified: speedMode == .unified
+            )
         }
     }
 
@@ -732,16 +721,14 @@ public class StatusBarController: NSObject, NSMenuDelegate {
 
     private func performURLTestForAllGroups() {
         let groups = currentGroups.filter(\.selectable)
-        guard !groups.isEmpty else { return }
-        guard environments.extensionProfile?.status.isConnected == true else { return }
-        guard !isURLTestingAll else { return }
+        guard !groups.isEmpty, environments.extensionProfile?.status.isConnected == true, !isURLTestingAll else { return }
         setURLTestAllRunning(true)
 
         Task {
             do {
-                let client = LibboxNewStandaloneCommandClient()!
+                let client = newStandaloneCommandClient()!
                 for group in groups {
-                    try await client.urlTest(group.tag)
+                    try client.urlTest(group.tag)
                 }
             } catch {
                 await showAlert(error: error)
@@ -753,15 +740,13 @@ public class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     private func performURLTestForGroup(_ tag: String) {
-        guard environments.extensionProfile?.status.isConnected == true else { return }
-        guard !isURLTestingAll else { return }
-        guard !urlTestingGroups.contains(tag) else { return }
+        guard environments.extensionProfile?.status.isConnected == true, !isURLTestingAll, !urlTestingGroups.contains(tag) else { return }
         setURLTestGroupRunning(tag, true)
 
         Task {
             do {
-                let client = LibboxNewStandaloneCommandClient()!
-                try await client.urlTest(tag)
+                let client = newStandaloneCommandClient()!
+                try client.urlTest(tag)
             } catch {
                 await showAlert(error: error)
             }
@@ -945,7 +930,6 @@ private class StatusBarHeaderView: NSView {
     private let titleLabel: NSTextField
     private let statusSwitch: NSSwitch
     private let loadingIndicator: NSProgressIndicator
-    private var cancellables = Set<AnyCancellable>()
 
     init(environments: ExtensionEnvironments) {
         self.environments = environments
@@ -1008,19 +992,7 @@ private class StatusBarHeaderView: NSView {
         if let profile {
             statusSwitch.isEnabled = profile.status.isEnabled
             statusSwitch.state = profile.status.isConnected ? .on : .off
-            observeProfileStatus(profile)
         }
-    }
-
-    private func observeProfileStatus(_ profile: ExtensionProfile) {
-        cancellables.removeAll()
-        profile.$status
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] status in
-                self?.statusSwitch.isEnabled = status.isEnabled
-                self?.statusSwitch.state = status.isConnected ? .on : .off
-            }
-            .store(in: &cancellables)
     }
 
     @objc private func statusSwitchChanged() {
