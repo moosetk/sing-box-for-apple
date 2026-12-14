@@ -2,6 +2,7 @@ import CrashReporter
 import Foundation
 import Libbox
 import os
+import Perception
 import SwiftUI
 
 private let logger = Logger(category: "CrashReportManager")
@@ -30,9 +31,10 @@ public struct CrashReportFile: Identifiable, Hashable, Sendable {
 }
 
 @MainActor
-public class CrashReportManager: ObservableObject {
-    @Published public private(set) var reports: [CrashReport] = []
-    @Published public private(set) var unreadCount: Int = 0
+@Perceptible
+public class CrashReportManager {
+    public private(set) var reports: [CrashReport] = []
+    public private(set) var unreadCount: Int = 0
 
     public init() {}
 
@@ -526,8 +528,8 @@ enum CrashReportMetadataBuilder {
             startedAt: normalizedString(metadata.startedAt),
             appVersion: firstNonEmpty(bundleBuildVersion(appBundle), metadata.appVersion),
             appMarketingVersion: firstNonEmpty(bundleMarketingVersion(appBundle), metadata.appMarketingVersion),
-            coreVersion: firstNonEmpty(metadata.coreVersion, normalizedString(LibboxVersion())),
-            goVersion: firstNonEmpty(metadata.goVersion, normalizedString(LibboxGoVersion())),
+            coreVersion: firstNonEmpty(metadata.coreVersion, normalizedString(version())),
+            goVersion: firstNonEmpty(metadata.goVersion, normalizedString(goVersion())),
             crashedAt: normalizedString(metadata.crashedAt),
             signalName: firstNonEmpty(metadata.signalName, parsedDetails.signalName),
             signalCode: firstNonEmpty(metadata.signalCode, parsedDetails.signalCode),

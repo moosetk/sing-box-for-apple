@@ -1,14 +1,15 @@
-import Libbox
 import Library
+import Perception
 import SwiftUI
 
 @MainActor
+@Perceptible
 public class GroupListViewModel: BaseViewModel {
-    @Published public var groups: [OutboundGroup] = []
-    @Published public var testingGroups: Set<String> = []
+    public var groups: [OutboundGroup] = []
+    public var testingGroups: Set<String> = []
 
-    private var pendingSelections: [String: String] = [:]
-    private var pendingExpands: [String: Bool] = [:]
+    @PerceptionIgnored private var pendingSelections: [String: String] = [:]
+    @PerceptionIgnored private var pendingExpands: [String: Bool] = [:]
 
     override public init() {
         super.init()
@@ -73,7 +74,7 @@ public class GroupListViewModel: BaseViewModel {
 
     private nonisolated func doSelectOutbound(groupTag: String, outboundTag: String) async {
         do {
-            try await CommandTarget.standaloneClient().selectOutbound(groupTag, outboundTag: outboundTag)
+            try CommandTarget.standaloneClient().selectOutbound(groupTag, outboundTag)
         } catch {
             await MainActor.run {
                 alert = AlertState(action: "select outbound", error: error)
@@ -95,7 +96,7 @@ public class GroupListViewModel: BaseViewModel {
 
     private nonisolated func setGroupExpand(tag: String, isExpand: Bool) async {
         do {
-            try await CommandTarget.standaloneClient().setGroupExpand(tag, isExpand: isExpand)
+            try CommandTarget.standaloneClient().setGroupExpand(tag, isExpand)
         } catch {
             await MainActor.run {
                 alert = AlertState(action: "update group expansion", error: error)
@@ -119,7 +120,7 @@ public class GroupListViewModel: BaseViewModel {
 
     private nonisolated func doURLTest(tag: String) async {
         do {
-            try await CommandTarget.standaloneClient().urlTest(tag)
+            try CommandTarget.standaloneClient().urlTest(tag)
         } catch {
             await MainActor.run {
                 alert = AlertState(action: "run URL test", error: error)

@@ -1,6 +1,7 @@
 import Foundation
 import Libbox
 import Library
+import Perception
 
 #if os(macOS)
     public struct USBLocalDeviceData: Identifiable {
@@ -58,13 +59,14 @@ import Library
     }
 
     @MainActor
+    @Perceptible
     public final class USBIPProviderViewModel: BaseViewModel {
-        @Published public var localDevices: [USBLocalDeviceData] = []
-        @Published public var providedDevices: [USBLocalProvidedDeviceData] = []
-        @Published public var isStarted = false
+        public var localDevices: [USBLocalDeviceData] = []
+        public var providedDevices: [USBLocalProvidedDeviceData] = []
+        public var isStarted = false
 
-        private var manager: LibboxUSBLocalProviderManager?
-        private var handler: ProviderHandler?
+        @PerceptionIgnored private var manager: USBLocalProviderManager?
+        @PerceptionIgnored private var handler: ProviderHandler?
 
         deinit {
             try? manager?.close()
@@ -82,8 +84,8 @@ import Library
                     let manager = try await Task.detached {
                         try CommandTarget.standaloneClient().newUSBLocalProvider(handler)
                     }.value
-                    guard let self else {
-                        try? manager.close()
+                    guard let self, self.handler != nil, let manager else {
+                        try? manager?.close()
                         return
                     }
                     self.manager = manager
@@ -117,7 +119,7 @@ import Library
             Task { [weak self, manager] in
                 do {
                     let devices = try await Task.detached {
-                        try Self.convertLocalDevices(manager.listDevices())
+                        try manager.listDevices().map(Self.convertLocalDevice)
                     }.value
                     guard let self else { return }
                     self.localDevices = devices
@@ -135,7 +137,7 @@ import Library
             Task { [weak self, manager] in
                 do {
                     let provided = try await Task.detached {
-                        try manager.attach(serverTag, localDeviceID: localDeviceID)
+                        try manager.attach(serverTag, localDeviceID)
                     }.value
                     let data = Self.convertProvidedDevice(provided)
                     guard let self else { return }
@@ -186,19 +188,8 @@ import Library
             }
         }
 
-        private nonisolated static func convertLocalDevices(_ iterator: (any LibboxUSBLocalDeviceInfoIteratorProtocol)?) -> [USBLocalDeviceData] {
-            var devices: [USBLocalDeviceData] = []
-            guard let iterator else { return devices }
-            while iterator.hasNext() {
-                if let device = iterator.next() {
-                    devices.append(convertLocalDevice(device))
-                }
-            }
-            return devices
-        }
-
-        private nonisolated static func convertLocalDevice(_ device: LibboxUSBLocalDeviceInfo) -> USBLocalDeviceData {
-            let interfaces = device.interfaces()?.toInterfaceDataArray() ?? []
+        private nonisolated static func convertLocalDevice(_ device: USBLocalDeviceInfo) -> USBLocalDeviceData {
+            let interfaces = device.interfaces.toInterfaceDataArray()
             return USBLocalDeviceData(
                 stableID: device.stableID,
                 busID: device.busID,
@@ -220,7 +211,7 @@ import Library
             )
         }
 
-        private nonisolated static func convertProvidedDevice(_ device: LibboxUSBLocalProvidedDevice) -> USBLocalProvidedDeviceData {
+        private nonisolated static func convertProvidedDevice(_ device: USBLocalProvidedDevice) -> USBLocalProvidedDeviceData {
             USBLocalProvidedDeviceData(
                 id: device.deviceID,
                 serverTag: device.serverTag,
@@ -232,26 +223,26 @@ import Library
             )
         }
 
-        private final class ProviderHandler: NSObject, LibboxUSBLocalProviderHandlerProtocol, @unchecked Sendable {
+        private final class ProviderHandler: USBLocalProviderHandler, @unchecked Sendable {
             private weak var viewModel: USBIPProviderViewModel?
 
             init(_ viewModel: USBIPProviderViewModel?) {
                 self.viewModel = viewModel
             }
 
-            func onDeviceError(_ serverTag: String?, deviceID: String?, message _: String?) {
+            func onDeviceError(_ serverTag: String, _ deviceID: String, _: String) {
                 DispatchQueue.main.async { [self] in
-                    guard let viewModel, let deviceID else { return }
+                    guard let viewModel, !deviceID.isEmpty else { return }
                     viewModel.providedDevices.removeAll {
-                        $0.deviceID == deviceID && (serverTag == nil || $0.serverTag == serverTag)
+                        $0.deviceID == deviceID && (serverTag.isEmpty || $0.serverTag == serverTag)
                     }
                 }
             }
 
-            func onSessionError(_ serverTag: String?, message _: String?) {
+            func onSessionError(_ serverTag: String, _: String) {
                 DispatchQueue.main.async { [self] in
                     guard let viewModel else { return }
-                    if let serverTag, !serverTag.isEmpty {
+                    if !serverTag.isEmpty {
                         viewModel.providedDevices.removeAll { $0.serverTag == serverTag }
                     } else {
                         viewModel.providedDevices = []

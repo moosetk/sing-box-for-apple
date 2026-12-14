@@ -5,22 +5,24 @@
     import Libbox
     import Library
     import os
+    import Perception
     import Security
     import SwiftUI
 
     private let logger = Logger(category: "UpdateManager")
 
     @MainActor
-    public class UpdateManager: ObservableObject {
+    @Perceptible
+    public class UpdateManager {
         private static let minimumSemver = "0.0.0-0"
 
-        @Published public var updateInfo: UpdateInfo?
-        @Published public var isUpdateSheetPresented = false
-        @Published public var isChecking = false
-        @Published public var isDownloading = false
-        @Published public var isInstalling = false
-        @Published public var downloadProgress: Double = 0
-        @Published public var alert: AlertState?
+        public var updateInfo: UpdateInfo?
+        public var isUpdateSheetPresented = false
+        public var isChecking = false
+        public var isDownloading = false
+        public var isInstalling = false
+        public var downloadProgress: Double = 0
+        public var alert: AlertState?
 
         public init() {}
 
@@ -57,10 +59,7 @@
         @discardableResult
         public func checkForUpdate(presentIfFound: Bool = false, force: Bool = false, showsAlertOnFailure: Bool = true) async -> Bool {
             do {
-                guard let info = try await refreshUpdateInfo(force: force, showsAlertOnFailure: showsAlertOnFailure) else {
-                    return false
-                }
-                guard presentIfFound else {
+                guard let info = try await refreshUpdateInfo(force: force, showsAlertOnFailure: showsAlertOnFailure), presentIfFound else {
                     return false
                 }
                 return await shouldAutomaticallyPresent(info)
@@ -96,10 +95,7 @@
                 }
 
                 let helperAvailable = await Task.detached { () -> Bool in
-                    guard HelperServiceManager.rootHelperStatus == .enabled else {
-                        return false
-                    }
-                    guard let helperVersion = try? ShellHelperClient.shared.getVersion() else {
+                    guard HelperServiceManager.rootHelperStatus == .enabled, let helperVersion = try? ShellHelperClient.shared.getVersion() else {
                         return false
                     }
                     return helperVersion == Bundle.main.version
@@ -199,7 +195,7 @@
             guard Self.isValidSemver(version) else {
                 return false
             }
-            if LibboxCompareSemver(version, currentVersion) {
+            if compareSemver(version, currentVersion) {
                 return true
             }
             return track == .stable && Self.isValidPrereleaseSemver(currentVersion)
@@ -207,7 +203,7 @@
 
         private static func isValidSemver(_ version: String) -> Bool {
             let trimmedVersion = version.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmedVersion == minimumSemver || LibboxCompareSemver(trimmedVersion, minimumSemver)
+            return trimmedVersion == minimumSemver || compareSemver(trimmedVersion, minimumSemver)
         }
 
         private static func isValidPrereleaseSemver(_ version: String) -> Bool {

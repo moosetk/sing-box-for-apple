@@ -1,27 +1,8 @@
 import Foundation
 import Libbox
 import Library
+import Perception
 import SwiftUI
-
-private enum OpenConnectBridgeError: LocalizedError {
-    case createFormValues
-    case createFormResponse
-    case createBrowserResult
-    case createBrowserResponse
-
-    var errorDescription: String? {
-        switch self {
-        case .createFormValues:
-            "Could not create the OpenConnect form values."
-        case .createFormResponse:
-            "Could not create the OpenConnect form response."
-        case .createBrowserResult:
-            "Could not create the OpenConnect browser result."
-        case .createBrowserResponse:
-            "Could not create the OpenConnect browser response."
-        }
-    }
-}
 
 public struct OpenConnectAuthFormChoiceData: Identifiable {
     public var id: String {
@@ -109,13 +90,14 @@ public struct OpenConnectEndpointData: Identifiable {
 }
 
 @MainActor
+@Perceptible
 public final class OpenConnectStatusViewModel: BaseViewModel {
-    @Published public var endpoints: [OpenConnectEndpointData] = []
-    @Published public var isSubscribed = false
+    public var endpoints: [OpenConnectEndpointData] = []
+    public var isSubscribed = false
 
     private static let minAPIVersionOpenConnect: Int32 = 3
 
-    private var statusSubscription: LibboxOpenConnectStatusSubscription?
+    @PerceptionIgnored private var statusSubscription: OpenConnectStatusSubscription?
 
     public func subscribe() {
         guard !isSubscribed else { return }
@@ -124,14 +106,16 @@ public final class OpenConnectStatusViewModel: BaseViewModel {
         let handler = StatusHandler(self)
         Task { [weak self] in
             do {
-                let subscription = try await Task.detached { () -> LibboxOpenConnectStatusSubscription? in
+                let subscription = try await Task.detached { () -> OpenConnectStatusSubscription? in
                     let client = try CommandTarget.standaloneClient()
-                    var apiVersion: Int32 = 0
-                    try client.getAPIVersion(&apiVersion)
+                    let apiVersion = try client.getAPIVersion()
                     guard apiVersion >= Self.minAPIVersionOpenConnect else { return nil }
                     return try client.subscribeOpenConnectStatus(handler)
                 }.value
-                guard let self else { return }
+                guard let self, self.isSubscribed else {
+                    try? subscription?.close()
+                    return
+                }
                 guard let subscription else {
                     self.isSubscribed = false
                     self.endpoints = []
@@ -144,6 +128,10 @@ public final class OpenConnectStatusViewModel: BaseViewModel {
                 self.endpoints = []
             }
         }
+    }
+
+    deinit {
+        try? statusSubscription?.close()
     }
 
     public func cancel() {
@@ -164,19 +152,10 @@ public final class OpenConnectStatusViewModel: BaseViewModel {
     ) async -> String? {
         do {
             try await Task.detached {
-                guard let formValues = LibboxNewOpenConnectFormValues() else {
-                    throw OpenConnectBridgeError.createFormValues
-                }
-                for (key, value) in values {
-                    formValues.add(key, value: value)
-                }
-                guard let response = LibboxNewOpenConnectAuthFormResponse(formValues) else {
-                    throw OpenConnectBridgeError.createFormResponse
-                }
-                try CommandTarget.standaloneClient().submitOpenConnectAuthResponse(
+                try CommandTarget.standaloneClient().submitOpenConnectAuthFormResponse(
                     endpointTag,
-                    challengeID: challengeID,
-                    response: response
+                    challengeID,
+                    values.map { OpenConnectFormValue(key: $0.key, value: $0.value) }
                 )
             }.value
             return nil
@@ -192,24 +171,15 @@ public final class OpenConnectStatusViewModel: BaseViewModel {
     ) async -> String? {
         do {
             try await Task.detached {
-                guard let browserResult = LibboxNewOpenConnectBrowserResult(result.finalURL) else {
-                    throw OpenConnectBridgeError.createBrowserResult
-                }
-                for cookie in result.cookies {
-                    browserResult.addCookie(cookie.name, value: cookie.value)
-                }
-                for header in result.headers {
-                    for value in header.values {
-                        browserResult.addHeader(header.name, value: value)
-                    }
-                }
-                guard let response = LibboxNewOpenConnectBrowserAuthResponse(browserResult) else {
-                    throw OpenConnectBridgeError.createBrowserResponse
-                }
-                try CommandTarget.standaloneClient().submitOpenConnectAuthResponse(
+                let browserResult = OpenConnectBrowserResult(
+                    finalURL: result.finalURL,
+                    cookies: result.cookies.map { OpenConnectBrowserCookie(name: $0.name, value: $0.value) },
+                    headers: result.headers.map { OpenConnectBrowserHeader(name: $0.name, values: $0.values) }
+                )
+                try CommandTarget.standaloneClient().submitOpenConnectBrowserAuthResponse(
                     endpointTag,
-                    challengeID: challengeID,
-                    response: response
+                    challengeID,
+                    browserResult
                 )
             }.value
             return nil
@@ -223,7 +193,7 @@ public final class OpenConnectStatusViewModel: BaseViewModel {
             try await Task.detached {
                 try CommandTarget.standaloneClient().cancelOpenConnectAuthChallenge(
                     endpointTag,
-                    challengeID: challengeID
+                    challengeID
                 )
             }.value
             return nil
@@ -232,15 +202,14 @@ public final class OpenConnectStatusViewModel: BaseViewModel {
         }
     }
 
-    private final class StatusHandler: NSObject, LibboxOpenConnectStatusHandlerProtocol, @unchecked Sendable {
+    private final class StatusHandler: OpenConnectStatusHandler, @unchecked Sendable {
         private weak var viewModel: OpenConnectStatusViewModel?
 
         init(_ viewModel: OpenConnectStatusViewModel?) {
             self.viewModel = viewModel
         }
 
-        func onStatusUpdate(_ status: LibboxOpenConnectStatusUpdate?) {
-            guard let status else { return }
+        func onStatusUpdate(_ status: OpenConnectStatusUpdate) {
             let endpoints = Self.convertUpdate(status)
             DispatchQueue.main.async { [self] in
                 guard let viewModel, viewModel.isSubscribed else { return }
@@ -248,83 +217,59 @@ public final class OpenConnectStatusViewModel: BaseViewModel {
             }
         }
 
-        func onError(_ message: String?) {
+        func onError(_ message: String) {
             DispatchQueue.main.async { [self] in
                 guard let viewModel, viewModel.isSubscribed else { return }
                 viewModel.isSubscribed = false
                 viewModel.statusSubscription = nil
                 viewModel.endpoints = []
-                if let message {
+                if !message.isEmpty {
                     viewModel.alert = AlertState(errorMessage: message)
                 }
             }
         }
 
-        private static func convertUpdate(_ status: LibboxOpenConnectStatusUpdate) -> [OpenConnectEndpointData] {
-            var endpoints: [OpenConnectEndpointData] = []
-            if let iterator = status.endpoints() {
-                while iterator.hasNext() {
-                    if let endpoint = iterator.next() {
-                        endpoints.append(convertEndpoint(endpoint))
-                    }
-                }
-            }
-            return endpoints
+        private static func convertUpdate(_ status: OpenConnectStatusUpdate) -> [OpenConnectEndpointData] {
+            status.endpoints.map(convertEndpoint)
         }
 
-        private static func convertEndpoint(_ endpoint: LibboxOpenConnectEndpointStatus) -> OpenConnectEndpointData {
+        private static func convertEndpoint(_ endpoint: OpenConnectEndpointStatus) -> OpenConnectEndpointData {
             OpenConnectEndpointData(
                 endpointTag: endpoint.endpointTag,
                 state: endpoint.state,
                 stateText: endpoint.stateText,
-                authChallenge: endpoint.authChallenge.map(convertAuthChallenge),
+                authChallenge: endpoint.hasAuthChallenge ? convertAuthChallenge(endpoint.authChallenge) : nil,
                 error: endpoint.error,
-                tunnelInfo: endpoint.tunnelInfo.map(convertTunnelInfo)
+                tunnelInfo: endpoint.hasTunnelInfo ? convertTunnelInfo(endpoint.tunnelInfo) : nil
             )
         }
 
         private static func convertAuthChallenge(
-            _ challenge: LibboxOpenConnectAuthChallenge
+            _ challenge: OpenConnectAuthChallenge
         ) -> OpenConnectAuthChallengeData {
-            var fields: [OpenConnectAuthFormFieldData] = []
-            if let fieldIterator = challenge.form?.fields() {
-                while fieldIterator.hasNext() {
-                    if let field = fieldIterator.next() {
-                        var options: [OpenConnectAuthFormChoiceData] = []
-                        if let optionIterator = field.options() {
-                            while optionIterator.hasNext() {
-                                if let option = optionIterator.next() {
-                                    options.append(OpenConnectAuthFormChoiceData(value: option.value, label: option.label))
-                                }
-                            }
-                        }
-                        fields.append(OpenConnectAuthFormFieldData(
-                            submissionKey: field.submissionKey,
-                            name: field.name,
-                            label: field.label,
-                            kind: field.kind,
-                            value: field.value,
-                            options: options
-                        ))
-                    }
+            let form: OpenConnectAuthFormData? = challenge.hasForm ? OpenConnectAuthFormData(
+                fields: challenge.form.fields.map { field in
+                    OpenConnectAuthFormFieldData(
+                        submissionKey: field.submissionKey,
+                        name: field.name,
+                        label: field.label,
+                        kind: field.kind,
+                        value: field.value,
+                        options: field.options.map { OpenConnectAuthFormChoiceData(value: $0.value, label: $0.label) }
+                    )
                 }
-            }
-            let form = challenge.form.map { _ in
-                OpenConnectAuthFormData(fields: fields)
-            }
-            let browser = challenge.browser.map {
-                OpenConnectBrowserRequestData(
-                    url: $0.url,
-                    finalURL: $0.finalURL,
-                    cacheID: $0.cacheID,
-                    cookieNames: $0.cookieNames()?.toArray() ?? [],
-                    earlyCookieNames: $0.earlyCookieNames()?.toArray() ?? [],
-                    headerNames: $0.headerNames()?.toArray() ?? [],
-                    callbackURLPrefixes: $0.callbackURLPrefixes()?.toArray() ?? []
-                )
-            }
+            ) : nil
+            let browser: OpenConnectBrowserRequestData? = challenge.hasBrowser ? OpenConnectBrowserRequestData(
+                url: challenge.browser.url,
+                finalURL: challenge.browser.finalURL,
+                cacheID: challenge.browser.cacheID,
+                cookieNames: challenge.browser.cookieNames,
+                earlyCookieNames: challenge.browser.earlyCookieNames,
+                headerNames: challenge.browser.headerNames,
+                callbackURLPrefixes: challenge.browser.callbackURLPrefixes
+            ) : nil
             return OpenConnectAuthChallengeData(
-                id: challenge.id_,
+                id: challenge.id,
                 banner: challenge.banner,
                 message: challenge.message,
                 error: challenge.error,
@@ -333,14 +278,14 @@ public final class OpenConnectStatusViewModel: BaseViewModel {
             )
         }
 
-        private static func convertTunnelInfo(_ info: LibboxOpenConnectTunnelInfo) -> OpenConnectTunnelInfoData {
+        private static func convertTunnelInfo(_ info: OpenConnectTunnelInfo) -> OpenConnectTunnelInfoData {
             OpenConnectTunnelInfoData(
                 server: info.server,
                 flavor: info.flavor,
                 transport: info.transport,
-                ipv4: info.iPv4()?.toArray() ?? [],
-                ipv6: info.iPv6()?.toArray() ?? [],
-                dns: info.dns()?.toArray() ?? [],
+                ipv4: info.iPv4,
+                ipv6: info.iPv6,
+                dns: info.dns,
                 mtu: info.mtu,
                 connectedSince: info.connectedSince
             )

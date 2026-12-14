@@ -5,6 +5,7 @@
     import GhosttyTheme
     import Libbox
     import Library
+    import Perception
     import SwiftUI
     import UserNotifications
 
@@ -28,34 +29,35 @@
     }
 
     @MainActor
-    public final class TerminalWrapperViewModel: ObservableObject {
+    @Perceptible
+    public final class TerminalWrapperViewModel {
         public enum Phase: Equatable {
             case connecting
             case running
             case finished(reason: TailscaleSSHEndReason)
         }
 
-        @Published public private(set) var phase: Phase = .connecting
-        @Published public private(set) var authBanner: String?
-        @Published public private(set) var hasReceivedOutput = false
+        public private(set) var phase: Phase = .connecting
+        public private(set) var authBanner: String?
+        public private(set) var hasReceivedOutput = false
 
-        @Published public private(set) var terminalState: TerminalViewState?
-        @Published public private(set) var backgroundColor: TerminalColor?
+        public private(set) var terminalState: TerminalViewState?
+        public private(set) var backgroundColor: TerminalColor?
         public let extras = TailsshTerminalExtras()
-        public var onWindowClose: (() -> Void)?
+        @PerceptionIgnored public var onWindowClose: (() -> Void)?
         private let terminalSession: InMemoryTerminalSession
         private let relay: TerminalRelay
-        private var commandClient: LibboxCommandClient?
-        private var libboxSession: LibboxTailscaleSSHSession?
-        private var hasStarted = false
-        private var isDisconnected = false
-        private var inputContinuation: AsyncStream<Data>.Continuation?
-        private var resizeContinuation: AsyncStream<TerminalResize>.Continuation?
-        private var inputTask: Task<Void, Never>?
-        private var resizeTask: Task<Void, Never>?
+        @PerceptionIgnored private var commandClient: Libbox.CommandClient?
+        @PerceptionIgnored private var libboxSession: TailscaleSSHSession?
+        @PerceptionIgnored private var hasStarted = false
+        @PerceptionIgnored private var isDisconnected = false
+        @PerceptionIgnored private var inputContinuation: AsyncStream<Data>.Continuation?
+        @PerceptionIgnored private var resizeContinuation: AsyncStream<TerminalResize>.Continuation?
+        @PerceptionIgnored private var inputTask: Task<Void, Never>?
+        @PerceptionIgnored private var resizeTask: Task<Void, Never>?
         private let startedAt = Date()
-        private var notificationAuthorizationRequested = false
-        private var extrasCancellable: AnyCancellable?
+        @PerceptionIgnored private var notificationAuthorizationRequested = false
+        @PerceptionIgnored private var backgroundColorCancellable: AnyCancellable?
 
         public init() {
             let relay = TerminalRelay()
@@ -76,9 +78,6 @@
             relay.viewModel = self
             extras.onDesktopNotification = { [weak self] title, body in
                 self?.postSystemNotification(title: title, body: body)
-            }
-            extrasCancellable = extras.objectWillChange.sink { [weak self] _ in
-                self?.objectWillChange.send()
             }
         }
 
@@ -135,10 +134,12 @@
             )
             state.configuration = TerminalSurfaceOptions(backend: .inMemory(terminalSession))
             extras.state = state
-            state.$backgroundColor.map { Optional($0) }.assign(to: &$backgroundColor)
+            backgroundColorCancellable = state.$backgroundColor.sink { [weak self] color in
+                self?.backgroundColor = color
+            }
             terminalState = state
 
-            let options = LibboxTailscaleSSHOptions()
+            let options = newTailscaleSSHOptions()
             options.endpointTag = presentedSession.endpointTag
             options.peerAddress = presentedSession.peerAddress
             options.username = presentedSession.username
@@ -146,7 +147,7 @@
             options.columns = 80
             options.rows = 24
 
-            options.hostKeys = presentedSession.hostKeys.toStringIterator()
+            options.hostKeys = presentedSession.hostKeys
             options.forwardAgent = presentedSession.forwardAgent
 
             let handler = SessionHandler(self)
@@ -155,7 +156,7 @@
                 commandClient = client
                 let session = try await withTaskCancellationHandler {
                     try await BlockingIO.run {
-                        try client.startTailscaleSSHSession(options, handler: handler)
+                        try client.startTailscaleSSHSession(options, handler)!
                     }
                 } onCancel: {
                     Task {
@@ -193,9 +194,9 @@
                             try await BlockingIO.run {
                                 try session.sendResize(
                                     resize.columns,
-                                    rows: resize.rows,
-                                    widthPixels: resize.widthPixels,
-                                    heightPixels: resize.heightPixels
+                                    resize.rows,
+                                    resize.widthPixels,
+                                    resize.heightPixels
                                 )
                             }
                         } catch {
@@ -358,7 +359,7 @@
             Task { await disconnect() }
         }
 
-        private final class SessionHandler: NSObject, LibboxTailscaleSSHHandlerProtocol, @unchecked Sendable {
+        private final class SessionHandler: TailscaleSSHHandler, @unchecked Sendable {
             private weak var viewModel: TerminalWrapperViewModel?
 
             init(_ viewModel: TerminalWrapperViewModel?) {
@@ -375,30 +376,26 @@
                 }
             }
 
-            func onOutput(_ data: Data?) {
-                guard let data, !data.isEmpty else { return }
+            func onOutput(_ data: Data) {
+                guard !data.isEmpty else { return }
                 DispatchQueue.main.async { [self] in
                     viewModel?.handleOutput(data)
                 }
             }
 
-            func onAuthBanner(_ message: String?) {
-                let banner = message ?? ""
+            func onAuthBanner(_ message: String) {
                 DispatchQueue.main.async { [self] in
-                    viewModel?.appendAuthBanner(banner)
+                    viewModel?.appendAuthBanner(message)
                 }
             }
 
-            func onExit(_ exitCode: Int32, signal: String?, errorMessage: String?) {
-                let signal = signal ?? ""
-                let errorMessage = errorMessage ?? ""
+            func onExit(_ exitCode: Int32, _ signal: String, _ errorMessage: String) {
                 DispatchQueue.main.async { [self] in
                     viewModel?.didReceiveExit(exitCode: exitCode, signal: signal, message: errorMessage)
                 }
             }
 
-            func onError(_ message: String?) {
-                let message = message ?? ""
+            func onError(_ message: String) {
                 DispatchQueue.main.async { [self] in
                     viewModel?.didReceiveError(message)
                 }

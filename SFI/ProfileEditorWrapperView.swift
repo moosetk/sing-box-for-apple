@@ -1,35 +1,39 @@
 import ApplicationLibrary
 import Libbox
+import Library
+import Perception
 import SwiftUI
 
 struct ProfileEditorWrapperView: View {
     @Binding var text: String
     let isEditable: Bool
 
-    @StateObject private var controller = RunestoneEditorController()
+    @StateModel private var controller = RunestoneEditorController()
     @State private var configurationError: String?
     @State private var validationTask: Task<Void, Never>?
 
     var body: some View {
-        VStack(spacing: 0) {
-            RunestoneTextView(text: $text, isEditable: isEditable, controller: controller)
+        WithPerceptionTracking {
+            VStack(spacing: 0) {
+                RunestoneTextView(text: $text, isEditable: isEditable, controller: controller)
 
-            if isEditable {
-                EditorToolbarView(
-                    canUndo: controller.canUndo,
-                    canRedo: controller.canRedo,
-                    onUndo: { controller.undo() },
-                    onRedo: { controller.redo() },
-                    onFormat: { formatConfiguration() },
-                    onInsertSymbol: { controller.insertSymbol($0) },
-                    configurationError: configurationError,
-                    onDismissError: { configurationError = nil }
-                )
+                if isEditable {
+                    EditorToolbarView(
+                        canUndo: controller.canUndo,
+                        canRedo: controller.canRedo,
+                        onUndo: { controller.undo() },
+                        onRedo: { controller.redo() },
+                        onFormat: { formatConfiguration() },
+                        onInsertSymbol: { controller.insertSymbol($0) },
+                        configurationError: configurationError,
+                        onDismissError: { configurationError = nil }
+                    )
+                }
             }
-        }
-        .onChangeCompat(of: text) {
-            if isEditable {
-                scheduleValidation()
+            .onChangeCompat(of: text) {
+                if isEditable {
+                    scheduleValidation()
+                }
             }
         }
     }
@@ -49,12 +53,11 @@ struct ProfileEditorWrapperView: View {
         if content.isEmpty {
             return
         }
-        var error: NSError?
-        LibboxCheckConfig(content, &error)
-        if let error {
-            configurationError = error.localizedDescription
-        } else {
+        do {
+            try checkConfig(content)
             configurationError = nil
+        } catch {
+            configurationError = error.localizedDescription
         }
     }
 
@@ -63,14 +66,13 @@ struct ProfileEditorWrapperView: View {
         if content.isEmpty {
             return
         }
-        var error: NSError?
-        let result = LibboxFormatConfig(content, &error)
-        if let error {
+        do {
+            let formatted = try formatConfig(content)
+            if formatted != content {
+                controller.setText(formatted)
+            }
+        } catch {
             configurationError = error.localizedDescription
-            return
-        }
-        if let formatted = result?.value, formatted != content {
-            controller.setText(formatted)
         }
     }
 }

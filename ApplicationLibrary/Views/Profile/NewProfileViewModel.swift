@@ -1,24 +1,26 @@
 import Foundation
 import Libbox
 import Library
+import Perception
 import SwiftUI
 
 @MainActor
+@Perceptible
 public final class NewProfileViewModel: BaseViewModel {
-    @Published public var isSaving = false
-    @Published public var createSucceeded = false
-    @Published public var profileName = ""
+    public var isSaving = false
+    public var createSucceeded = false
+    public var profileName = ""
     #if !os(tvOS)
-        @Published public var profileType = ProfileType.local
+        public var profileType = ProfileType.local
     #else
-        @Published public var profileType = ProfileType.remote
+        public var profileType = ProfileType.remote
     #endif
-    @Published public var fileImport = false
-    @Published public var fileURL: URL?
-    @Published public var remotePath = ""
-    @Published public var autoUpdate = true
-    @Published public var autoUpdateInterval: Int32 = 60
-    @Published public var pickerPresented = false
+    public var fileImport = false
+    public var fileURL: URL?
+    public var remotePath = ""
+    public var autoUpdate = true
+    public var autoUpdateInterval: Int32 = 60
+    public var pickerPresented = false
 
     public let isImport: Bool
 
@@ -122,11 +124,7 @@ public final class NewProfileViewModel: BaseViewModel {
                 } else {
                     configContent = "{}"
                 }
-                var error: NSError?
-                LibboxCheckConfig(configContent, &error)
-                if let error {
-                    throw error
-                }
+                try checkConfig(configContent)
                 try FileManager.default.createDirectory(at: profileConfigDirectory, withIntermediateDirectories: true)
                 try configContent.write(to: profileConfig, atomically: true, encoding: .utf8)
             }
@@ -148,11 +146,7 @@ public final class NewProfileViewModel: BaseViewModel {
         } else if profileType == .remote {
             let remoteContent = try await HTTPClient.getStringAsync(remotePath)
             try await BlockingIO.run {
-                var error: NSError?
-                LibboxCheckConfig(remoteContent, &error)
-                if let error {
-                    throw error
-                }
+                try checkConfig(remoteContent)
             }
             let profileConfigDirectory = FilePath.sharedDirectory.appendingPathComponent("configs", isDirectory: true)
             let profileConfig = profileConfigDirectory.appendingPathComponent("config_\(nextProfileID).json")
