@@ -3,25 +3,20 @@ import Libbox
 import SwiftUI
 
 public struct ConnectionDetailsView: View {
-    private let connection: Connection
-    public init(_ connection: Connection) {
+    private let connection: Libbox.Connection
+    public init(_ connection: Libbox.Connection) {
         self.connection = connection
     }
 
     public var body: some View {
         FormView {
-            if connection.closedAt != nil {
-                FormTextItem("State", "Closed")
-                FormTextItem("Created At", connection.createdAt.myFormat)
-            } else {
-                FormTextItem("State", "Active")
-                FormTextItem("Created At", connection.createdAt.myFormat)
-            }
-            if let closedAt = connection.closedAt {
+            FormTextItem("State", connection.closedAt == 0 ? "Active" : "Closed")
+            FormTextItem("Created At", connection.createdDate.myFormat)
+            if let closedAt = connection.closedDate {
                 FormTextItem("Closed At", closedAt.myFormat)
             }
-            FormTextItem("Uplink", formatBytes(connection.uploadTotal))
-            FormTextItem("Downlink", formatBytes(connection.downloadTotal))
+            FormTextItem("Uplink", formatBytes(connection.uplinkTotal))
+            FormTextItem("Downlink", formatBytes(connection.downlinkTotal))
             Section("Metadata") {
                 FormTextItem("Inbound", connection.inbound)
                 FormTextItem("Inbound Type", connection.inboundType)
@@ -32,8 +27,8 @@ public struct ConnectionDetailsView: View {
                 if !connection.domain.isEmpty {
                     FormTextItem("Domain", connection.domain)
                 }
-                if !connection.protocolName.isEmpty {
-                    FormTextItem("Protocol", connection.protocolName)
+                if !connection.protocol.isEmpty {
+                    FormTextItem("Protocol", connection.protocol)
                 }
                 if !connection.user.isEmpty {
                     FormTextItem("User", connection.user)
