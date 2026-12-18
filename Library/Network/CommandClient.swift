@@ -121,15 +121,16 @@ public class CommandClient {
     /// subscribing (even when it is empty), so until it arrives an empty buffer
     /// means "still loading", not "no logs".
     public private(set) var initialLogsReceived = false
-    public var defaultLogLevel = 0
+    public var defaultLogLevel = LogLevel.info.rawValue
     public var selectedLogLevel: Int?
     public var clashModeList: [String]
     public var clashMode: String
 
     public var connectionStateFilter = ConnectionStateFilter.active
     public var connectionSort = ConnectionSort.byDate
+    public var connectionSearch = ""
     public var connections: [Connection]?
-    public var hasAnyConnection: Bool = false
+    @PerceptionIgnored private lazy var connectionQueue = DispatchQueue(label: "CommandClient.connections", qos: .userInitiated)
     @PerceptionIgnored private var connectionsStore: Connections?
 
     public var uplinkHistory: [CGFloat] {
@@ -184,7 +185,6 @@ public class CommandClient {
             uplinkHistory: Array(repeating: CGFloat(1000), count: 30),
             downlinkHistory: Array(repeating: CGFloat(5000), count: 30)
         )
-        hasAnyConnection = true
     }
 
     public func connect() {
@@ -200,6 +200,7 @@ public class CommandClient {
             self.commandClient = nil
         }
         isConnecting = true
+        connectionsStore = nil
         activeConnectionToken &+= 1
         let token = activeConnectionToken
         connectTask = Task { [weak self] in
@@ -287,26 +288,27 @@ public class CommandClient {
     }
 
     public func filterConnectionsNow() {
-        guard let store = connectionsStore else {
-            return
-        }
-        let result = filterConnections(store)
-        connections = result.connections
-        hasAnyConnection = result.hasAny
+        guard let store = connectionsStore else { return }
+        updateConnections(store, events: nil)
     }
 
-    private func filterConnections(_ message: Connections) -> (connections: [Connection], hasAny: Bool) {
-        let hasAny = !message.list().isEmpty
-        message.filterState(Int32(connectionStateFilter.rawValue))
-        switch connectionSort {
-        case .byDate:
-            message.sortByDate()
-        case .byTraffic:
-            message.sortByTraffic()
-        case .byTrafficTotal:
-            message.sortByTrafficTotal()
+    private func updateConnections(_ store: Connections, events: ConnectionEvents?) {
+        let token = activeConnectionToken
+        let state = connectionStateFilter
+        let sort = connectionSort
+        let search = connectionSearch
+        connectionQueue.async {
+            if let events {
+                store.applyEvents(events)
+            }
+            let snapshot = store.query(Int32(state.rawValue), Int32(sort.rawValue), search, 0).items
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.activeConnectionToken == token,
+                      self.connectionStateFilter == state, self.connectionSort == sort,
+                      self.connectionSearch == search else { return }
+                self.connections = snapshot
+            }
         }
-        return (connections: message.list(), hasAny: hasAny)
     }
 
     private func initializeConnectionFilterState() async {
@@ -540,13 +542,14 @@ public class CommandClient {
             }
             DispatchQueue.main.async { [self] in
                 guard let commandClient = activeClient() else { return }
-                if commandClient.connectionsStore == nil {
-                    commandClient.connectionsStore = newConnections()
+                let store: Connections
+                if let existing = commandClient.connectionsStore {
+                    store = existing
+                } else {
+                    store = newConnections()!
+                    commandClient.connectionsStore = store
                 }
-                commandClient.connectionsStore?.applyEvents(events)
-                let result = commandClient.filterConnections(commandClient.connectionsStore!)
-                commandClient.connections = result.connections
-                commandClient.hasAnyConnection = result.hasAny
+                commandClient.updateConnections(store, events: events)
             }
         }
     }

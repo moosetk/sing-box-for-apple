@@ -19,48 +19,41 @@ public final class ExtensionPlatformInterface: PlatformInterface, CommandServerH
         self.tunnel = tunnel
     }
 
-    public func openTun(_ options: TunOptionsRef?) throws -> Int32 {
+    public func openTun(_ options: TunOptions) throws -> Int32 {
         try runBlocking { [self] in
             try await openTun0(options)
         }
     }
 
-    private func openTun0(_ options: TunOptionsRef?) async throws -> Int32 {
-        guard let options else {
-            throw NSError(domain: "ExtensionPlatformInterface", code: 0, userInfo: [NSLocalizedDescriptionKey: String(localized: "Nil options")])
-        }
-
+    private func openTun0(_ options: TunOptions) async throws -> Int32 {
         let prefs = tunnel.overridePreferences ?? ExtensionProvider.OverridePreferences()
         let autoRouteUseSubRangesByDefault = prefs.autoRouteUseSubRangesByDefault
-        let excludeAPNs = prefs.excludeAPNsRoute
+        let excludeAPNsRoute = prefs.excludeAPNsRoute
         let excludeDefaultRoute = prefs.excludeDefaultRoute
         let systemProxyEnabled = prefs.systemProxyEnabled
 
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
-        settings.mtu = NSNumber(value: options.getMTU())
+        settings.mtu = NSNumber(value: options.mtu)
 
-        let ipv4AddressPrefixes = options.getInet4Address()
+        let ipv4AddressPrefixes = options.inet4Address
         let ipv4Address = ipv4AddressPrefixes.map(\.address)
         let ipv4Mask = ipv4AddressPrefixes.map(\.mask)
 
-        let ipv6AddressPrefixes = options.getInet6Address()
+        let ipv6AddressPrefixes = options.inet6Address
         let ipv6Address = ipv6AddressPrefixes.map(\.address)
         let ipv6Prefixes = ipv6AddressPrefixes.map { NSNumber(value: $0.prefix) }
 
-        if options.getAutoRoute() {
+        if options.autoRoute {
             var dnsSettings: NEDNSSettings?
-            if options.getDNSMode() != DNSModeDisabled {
-                let dnsServers = try options.getDNSServerAddress()
-                if !dnsServers.isEmpty {
-                    dnsSettings = NEDNSSettings(servers: dnsServers)
-                }
+            if !options.dnsServerAddress.isEmpty {
+                dnsSettings = NEDNSSettings(servers: options.dnsServerAddress)
             }
 
             let ipv4Settings = NEIPv4Settings(addresses: ipv4Address, subnetMasks: ipv4Mask)
             var ipv4Routes: [NEIPv4Route] = []
             var ipv4ExcludeRoutes: [NEIPv4Route] = []
 
-            let inet4RouteAddresses = options.getInet4RouteAddress()
+            let inet4RouteAddresses = options.inet4RouteAddress
             if !inet4RouteAddresses.isEmpty {
                 for ipv4RoutePrefix in inet4RouteAddresses {
                     ipv4Routes.append(NEIPv4Route(destinationAddress: ipv4RoutePrefix.address, subnetMask: ipv4RoutePrefix.mask))
@@ -78,7 +71,7 @@ public final class ExtensionPlatformInterface: PlatformInterface, CommandServerH
                 ipv4Routes.append(NEIPv4Route.default())
             }
 
-            for ipv4RoutePrefix in options.getInet4RouteExcludeAddress() {
+            for ipv4RoutePrefix in options.inet4RouteExcludeAddress {
                 ipv4ExcludeRoutes.append(NEIPv4Route(destinationAddress: ipv4RoutePrefix.address, subnetMask: ipv4RoutePrefix.mask))
             }
             if excludeDefaultRoute, !ipv4Routes.isEmpty {
@@ -88,13 +81,31 @@ public final class ExtensionPlatformInterface: PlatformInterface, CommandServerH
                     ipv4ExcludeRoutes.append(NEIPv4Route(destinationAddress: "0.0.0.0", subnetMask: "255.255.255.254"))
                 }
             }
-            if excludeAPNs, !ipv4Routes.isEmpty {
-                if !ipv4ExcludeRoutes.contains(where: { it in
-                    it.destinationAddress == "17.0.0.0" && it.destinationSubnetMask == "255.0.0.0"
-                }) {
-                    ipv4ExcludeRoutes.append(NEIPv4Route(destinationAddress: "17.0.0.0", subnetMask: "255.0.0.0"))
-                }
+            let hasDefaultRoute = ipv4Routes.contains(where: {
+                $0.destinationAddress == "0.0.0.0" && $0.destinationSubnetMask == "0.0.0.0"
+            })
+            let apnsRoute = NEIPv4Route(destinationAddress: "17.0.0.0", subnetMask: "255.0.0.0")
+            func isAPNsRoute(_ route: NEIPv4Route) -> Bool {
+                route.destinationAddress == apnsRoute.destinationAddress && route.destinationSubnetMask == apnsRoute.destinationSubnetMask
             }
+            if excludeAPNsRoute, !ipv4Routes.isEmpty, !ipv4ExcludeRoutes.contains(where: isAPNsRoute) {
+                ipv4ExcludeRoutes.append(apnsRoute)
+            }
+            #if os(iOS)
+                // On iOS 27.3, APNs can miss the tunnel with only the default route.
+                if #available(iOS 27.3, *), hasDefaultRoute, !ipv4Address.isEmpty,
+                   tunnel.protocolConfiguration.includeAllNetworks, !tunnel.protocolConfiguration.excludeAPNs,
+                   !ipv4Routes.contains(where: isAPNsRoute)
+                {
+                    let excluded = ipv4ExcludeRoutes.contains { route in
+                        let mask = inet_addr(route.destinationSubnetMask) & inet_addr(apnsRoute.destinationSubnetMask)
+                        return inet_addr(route.destinationAddress) & mask == inet_addr(apnsRoute.destinationAddress) & mask
+                    }
+                    if !excluded {
+                        ipv4Routes.append(apnsRoute)
+                    }
+                }
+            #endif
 
             ipv4Settings.includedRoutes = ipv4Routes
             ipv4Settings.excludedRoutes = ipv4ExcludeRoutes
@@ -104,7 +115,7 @@ public final class ExtensionPlatformInterface: PlatformInterface, CommandServerH
             var ipv6Routes: [NEIPv6Route] = []
             var ipv6ExcludeRoutes: [NEIPv6Route] = []
 
-            let inet6RouteAddresses = options.getInet6RouteAddress()
+            let inet6RouteAddresses = options.inet6RouteAddress
             if !inet6RouteAddresses.isEmpty {
                 for ipv6RoutePrefix in inet6RouteAddresses {
                     ipv6Routes.append(NEIPv6Route(destinationAddress: ipv6RoutePrefix.address, networkPrefixLength: NSNumber(value: ipv6RoutePrefix.prefix)))
@@ -122,7 +133,7 @@ public final class ExtensionPlatformInterface: PlatformInterface, CommandServerH
                 ipv6Routes.append(NEIPv6Route.default())
             }
 
-            for ipv6RoutePrefix in options.getInet6RouteExcludeAddress() {
+            for ipv6RoutePrefix in options.inet6RouteExcludeAddress {
                 ipv6ExcludeRoutes.append(NEIPv6Route(destinationAddress: ipv6RoutePrefix.address, networkPrefixLength: NSNumber(value: ipv6RoutePrefix.prefix)))
             }
 
@@ -138,9 +149,6 @@ public final class ExtensionPlatformInterface: PlatformInterface, CommandServerH
             ipv6Settings.excludedRoutes = ipv6ExcludeRoutes
             settings.ipv6Settings = ipv6Settings
 
-            let hasDefaultRoute = ipv4Routes.contains(where: {
-                $0.destinationAddress == "0.0.0.0" && $0.destinationSubnetMask == "0.0.0.0"
-            })
             if !hasDefaultRoute {
                 dnsSettings?.matchDomains = [""]
                 dnsSettings?.matchDomainsNoSearch = true
@@ -174,17 +182,17 @@ public final class ExtensionPlatformInterface: PlatformInterface, CommandServerH
             }
         }
 
-        if options.isHTTPProxyEnabled() {
+        if options.httpProxyEnabled {
             let proxySettings = NEProxySettings()
-            let proxyServer = NEProxyServer(address: options.getHTTPProxyServer(), port: Int(options.getHTTPProxyServerPort()))
+            let proxyServer = NEProxyServer(address: options.httpProxyServer, port: Int(options.httpProxyServerPort))
             proxySettings.httpServer = proxyServer
             proxySettings.httpsServer = proxyServer
             if systemProxyEnabled {
                 proxySettings.httpEnabled = true
                 proxySettings.httpsEnabled = true
             }
-            var bypassDomains = options.getHTTPProxyBypassDomain()
-            if excludeAPNs {
+            var bypassDomains = options.httpProxyBypassDomain
+            if excludeAPNsRoute {
                 if !bypassDomains.contains(where: { it in
                     it == "push.apple.com"
                 }) {
@@ -194,7 +202,7 @@ public final class ExtensionPlatformInterface: PlatformInterface, CommandServerH
             if !bypassDomains.isEmpty {
                 proxySettings.exceptionList = bypassDomains
             }
-            let matchDomains = options.getHTTPProxyMatchDomain()
+            let matchDomains = options.httpProxyMatchDomain
             if !matchDomains.isEmpty {
                 proxySettings.matchDomains = matchDomains
             }
@@ -222,7 +230,7 @@ public final class ExtensionPlatformInterface: PlatformInterface, CommandServerH
 
     public func autoDetectInterfaceControl(_: Int32) throws {}
 
-    public func findConnectionOwner(_ ipProtocol: Int32, _ sourceAddress: String, _ sourcePort: Int32, _ destinationAddress: String, _ destinationPort: Int32) throws -> ConnectionOwner? {
+    public func findConnectionOwner(_ ipProtocol: Int32, _ sourceAddress: String, _ sourcePort: Int32, _ destinationAddress: String, _ destinationPort: Int32) throws -> ConnectionOwner {
         #if os(macOS)
             if Variant.useSystemExtension {
                 let owner = try RootHelperClient.shared.findConnectionOwner(
@@ -232,11 +240,7 @@ public final class ExtensionPlatformInterface: PlatformInterface, CommandServerH
                     destinationAddress: destinationAddress,
                     destinationPort: destinationPort
                 )
-                let result = newConnectionOwner()
-                result.userId = owner.userId
-                result.userName = owner.userName
-                result.processPaths = owner.processPaths
-                return result
+                return ConnectionOwner(userId: owner.userId, userName: owner.userName, processPath: "", processPaths: owner.processPaths, androidPackageNames: [])
             }
         #elseif JAILBREAK
             let owner = try ShellHelperClient.shared.findConnectionOwner(
@@ -246,11 +250,7 @@ public final class ExtensionPlatformInterface: PlatformInterface, CommandServerH
                 destinationAddress: destinationAddress,
                 destinationPort: destinationPort
             )
-            let result = newConnectionOwner()
-            result.userId = owner.userId
-            result.userName = owner.userName
-            result.processPaths = owner.processPaths
-            return result
+            return ConnectionOwner(userId: owner.userId, userName: owner.userName, processPath: "", processPaths: owner.processPaths, androidPackageNames: [])
         #endif
         throw NSError(domain: "ExtensionPlatformInterface", code: 0, userInfo: [NSLocalizedDescriptionKey: String(localized: "Not implemented")])
     }
@@ -412,32 +412,23 @@ public final class ExtensionPlatformInterface: PlatformInterface, CommandServerH
         }
     }
 
-    public func readWIFIState() -> WIFIState? {
+    public func readWIFIState() -> WIFIState {
         #if os(iOS)
             let network = runBlocking {
                 await NEHotspotNetwork.fetchCurrent()
             }
-            guard let network else {
-                return nil
+            if let network {
+                return WIFIState(ssid: network.ssid, bssid: network.bssid)
             }
-            return newWIFIState(network.ssid, network.bssid)
         #elseif os(macOS)
             if Variant.useSystemExtension {
                 return UserServiceClient.shared.readWIFIState()
             }
-            guard let interface = CWWiFiClient.shared().interface() else {
-                return nil
+            if let interface = CWWiFiClient.shared().interface(), let ssid = interface.ssid(), let bssid = interface.bssid() {
+                return WIFIState(ssid: ssid, bssid: bssid)
             }
-            guard let ssid = interface.ssid() else {
-                return nil
-            }
-            guard let bssid = interface.bssid() else {
-                return nil
-            }
-            return newWIFIState(ssid, bssid)
-        #else
-            return nil
         #endif
+        return WIFIState(ssid: "", bssid: "")
     }
 
     public func readWIFISSID() -> String? {
@@ -478,20 +469,11 @@ public final class ExtensionPlatformInterface: PlatformInterface, CommandServerH
         }
     }
 
-    public func getSystemProxyStatus() throws -> SystemProxyStatus? {
-        let status = newSystemProxyStatus()
-        guard let networkSettings else {
-            return status
+    public func getSystemProxyStatus() throws -> SystemProxyStatus {
+        guard let proxySettings = networkSettings?.proxySettings, proxySettings.httpServer != nil else {
+            return SystemProxyStatus(available: false, enabled: false)
         }
-        guard let proxySettings = networkSettings.proxySettings else {
-            return status
-        }
-        if proxySettings.httpServer == nil {
-            return status
-        }
-        status.available = true
-        status.enabled = proxySettings.httpEnabled
-        return status
+        return SystemProxyStatus(available: true, enabled: proxySettings.httpEnabled)
     }
 
     public func setSystemProxyEnabled(_ isEnabled: Bool) throws {
@@ -536,11 +518,8 @@ public final class ExtensionPlatformInterface: PlatformInterface, CommandServerH
         #endif
     }
 
-    public func sendNotification(_ notification: Libbox.Notification?) throws {
+    public func sendNotification(_ notification: Libbox.Notification) throws {
         #if !os(tvOS)
-            guard let notification else {
-                return
-            }
             #if os(macOS)
                 if Variant.useSystemExtension {
                     try UserServiceClient.shared.sendNotification(notification)
@@ -650,14 +629,8 @@ public final class ExtensionPlatformInterface: PlatformInterface, CommandServerH
         #endif
     }
 
-    public func openShellSession(_ user: PlatformUser?, _ command: String, _ environ: [String], _ term: String, _ rows: Int32, _ cols: Int32) throws -> (any ShellSession)? {
+    public func openShellSession(_ user: PlatformUser, _ command: String, _ environ: [String], _ term: String, _ rows: Int32, _ cols: Int32) throws -> (any ShellSession)? {
         #if os(macOS) || JAILBREAK
-            guard let user else {
-                throw NSError(domain: "ExtensionPlatformInterface", code: -1, userInfo: [
-                    NSLocalizedDescriptionKey: "missing user",
-                ])
-            }
-
             let payload = PlatformUserPayload(
                 username: user.username,
                 uid: user.uid,
@@ -722,13 +695,8 @@ public final class ExtensionPlatformInterface: PlatformInterface, CommandServerH
         #endif
     }
 
-    public func createBridge(_ options: BridgeOptions?) throws -> (any BridgeSession)? {
+    public func createBridge(_ options: BridgeOptions) throws -> (any BridgeSession)? {
         #if os(macOS) || JAILBREAK
-            guard let options else {
-                throw NSError(domain: "ExtensionPlatformInterface", code: -1, userInfo: [
-                    NSLocalizedDescriptionKey: "createBridge: missing options",
-                ])
-            }
             let handshake = try ShellHelperClient.shared.createBridgeService(
                 bridgeName: options.bridgeName,
                 mtu: options.mtu,
@@ -805,22 +773,13 @@ public final class ExtensionPlatformInterface: PlatformInterface, CommandServerH
         }
     #endif
 
-    public func lookupUser(_ username: String) throws -> PlatformUser? {
+    public func lookupUser(_ username: String) throws -> PlatformUser {
         #if os(macOS) || JAILBREAK
             guard let pw = getpwnam(username) else {
                 throw NSError(domain: "ExtensionPlatformInterface", code: -1, userInfo: [
                     NSLocalizedDescriptionKey: "user not found: \(username)",
                 ])
             }
-            let result = newPlatformUser()
-            result.username = String(cString: pw.pointee.pw_name)
-            result.uid = Int32(pw.pointee.pw_uid)
-            result.gid = Int32(pw.pointee.pw_gid)
-            result.homeDir = String(cString: pw.pointee.pw_dir)
-            if let shellPtr = pw.pointee.pw_shell {
-                result.shell = String(cString: shellPtr)
-            }
-
             var ngroups: Int32 = 64
             var groupIDs = [Int32](repeating: 0, count: Int(ngroups))
             var rc = groupIDs.withUnsafeMutableBufferPointer { buffer in
@@ -837,8 +796,14 @@ public final class ExtensionPlatformInterface: PlatformInterface, CommandServerH
                     NSLocalizedDescriptionKey: "getgrouplist failed for \(username)",
                 ])
             }
-            result.groups = Array(groupIDs.prefix(Int(ngroups)))
-            return result
+            return PlatformUser(
+                username: String(cString: pw.pointee.pw_name),
+                uid: Int32(pw.pointee.pw_uid),
+                gid: Int32(pw.pointee.pw_gid),
+                homeDir: String(cString: pw.pointee.pw_dir),
+                shell: pw.pointee.pw_shell.map { String(cString: $0) } ?? "",
+                groups: Array(groupIDs.prefix(Int(ngroups)))
+            )
         #else
             throw NSError(domain: "ExtensionPlatformInterface", code: -1, userInfo: [
                 NSLocalizedDescriptionKey: "SSH server is not supported",
