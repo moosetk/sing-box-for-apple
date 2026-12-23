@@ -68,11 +68,6 @@ public struct GroupHeaderView: View {
                         .contentShape(Rectangle())
                     }
                     .disabled(isTesting)
-                    #if os(macOS) || os(tvOS)
-                        .buttonStyle(.plain)
-                    #else
-                        .buttonStyle(.borderless)
-                    #endif
                     Button {
                         toggleExpand()
                     } label: {
@@ -80,12 +75,14 @@ public struct GroupHeaderView: View {
                             .frame(minWidth: 28, minHeight: 28)
                             .contentShape(Rectangle())
                     }
-                    #if os(macOS) || os(tvOS)
-                    .buttonStyle(.plain)
-                    #else
-                    .buttonStyle(.borderless)
-                    #endif
                 }
+                #if os(tvOS)
+                .actionButtonStyle()
+                #elseif os(macOS)
+                .buttonStyle(.plain)
+                #else
+                .buttonStyle(.borderless)
+                #endif
                 .padding(.leading, 12)
             }
             #if os(iOS)
@@ -149,7 +146,7 @@ public struct GroupContentView: View {
                         )
                     }
                 }
-                #if !os(iOS)
+                #if os(macOS)
                 .mask {
                     GeometryReader { geometry in
                         let headerHeight = geometry.frame(in: .named(GroupListView.Space.group)).minY
