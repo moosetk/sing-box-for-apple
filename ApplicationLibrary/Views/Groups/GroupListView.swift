@@ -46,6 +46,24 @@ public struct GroupListView: View {
                                 }
                             }
                         }
+                    #elseif os(tvOS)
+                        ScrollView {
+                            LazyVStack(spacing: 14) {
+                                ForEach(viewModel.groups, id: \.tag) { group in
+                                    VStack(spacing: 12) {
+                                        GroupHeaderView(group: group)
+                                            .focusSection()
+                                        GroupContentView(group: group)
+                                            .focusSection()
+                                    }
+                                    .padding(16)
+                                    .background(FormCardBackground())
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                        }
+                        .clipped()
+                        .padding(.vertical, 16)
                     #else
                         FormView {
                             ForEach(viewModel.groups, id: \.tag) { group in
