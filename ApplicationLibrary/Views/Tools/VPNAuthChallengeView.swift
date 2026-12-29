@@ -2,42 +2,20 @@ import Libbox
 import Library
 import SwiftUI
 
-struct VPNBrowserSession: Identifiable {
-    let id: String
-    let request: VPNBrowserRequest
-    let onResult: (VPNBrowserResult) -> Void
-}
-
 @MainActor
 struct VPNAuthChallengeView: View {
     let viewModel: VPNStatusViewModel
     let challenge: VPNAuthChallenge
 
-    private enum Phase {
-        case editing
-        case submitting
-        case submitted
-        case cancelling
-    }
-
     @State private var values: [String: String]
-    @State private var phase: Phase = .editing
+    @State private var submitting = false
     @Binding var alert: AlertState?
-    @Binding var showAuthURLQRCode: Bool
-    @Binding var browserSession: VPNBrowserSession?
+    @State private var showBrowser = false
 
-    init(
-        viewModel: VPNStatusViewModel,
-        challenge: VPNAuthChallenge,
-        alert: Binding<AlertState?>,
-        showAuthURLQRCode: Binding<Bool>,
-        browserSession: Binding<VPNBrowserSession?>
-    ) {
+    init(viewModel: VPNStatusViewModel, challenge: VPNAuthChallenge, alert: Binding<AlertState?>) {
         self.viewModel = viewModel
         self.challenge = challenge
         _alert = alert
-        _showAuthURLQRCode = showAuthURLQRCode
-        _browserSession = browserSession
         _values = State(initialValue: Dictionary(uniqueKeysWithValues: challenge.form.fields.map { ($0.submissionKey, $0.value) }))
     }
 
@@ -46,40 +24,21 @@ struct VPNAuthChallengeView: View {
             if !challenge.banner.isEmpty {
                 Text(challenge.banner)
                     .foregroundStyle(.secondary)
+                #if !os(tvOS)
+                    .textSelection(.enabled)
+                #endif
             }
             if !challenge.message.isEmpty {
                 Text(challenge.message)
+                #if !os(tvOS)
+                    .textSelection(.enabled)
+                #endif
             }
             if !challenge.username.isEmpty {
                 FormTextItem("Username", challenge.username)
             }
-            if challenge.deadline > 0 {
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    let seconds = max(0, Int(challenge.deadline) - Int(context.date.timeIntervalSince1970))
-                    FormTextItem("Expires", String(format: "%d:%02d", seconds / 60, seconds % 60))
-                }
-            }
-            if phase == .submitted {
-                HStack(spacing: 8) {
-                    ProgressView()
-                    Text("Verifying")
-                }
-            } else {
-                challengeContent
-                    .disabled(phase != .editing)
-            }
-            FormButton(role: .destructive) {
-                perform(.cancelling) {
-                    try await viewModel.cancelChallenge(challenge.target)
-                }
-            } label: {
-                if phase == .cancelling {
-                    ProgressView()
-                } else {
-                    Text("Cancel")
-                }
-            }
-            .disabled(phase != .editing)
+            challengeContent
+                .disabled(submitting)
         }
         .task(id: challenge.error) {
             if !challenge.error.isEmpty {
@@ -95,11 +54,11 @@ struct VPNAuthChallengeView: View {
                 fieldView(field)
             }
             FormButton {
-                perform(.submitting) {
+                submit {
                     try await viewModel.submitForm(challenge.target, values: values)
                 }
             } label: {
-                if phase == .submitting {
+                if submitting {
                     ProgressView()
                 } else {
                     Text(challenge.form.fields.isEmpty ? "Continue" : "Submit")
@@ -107,10 +66,19 @@ struct VPNAuthChallengeView: View {
             }
         } else if challenge.hasBrowser {
             #if !os(tvOS)
-                FormButton("Continue") {
-                    browserSession = VPNBrowserSession(id: challenge.target.challengeID, request: challenge.browser) { result in
-                        browserSession = nil
-                        perform(.submitting) {
+                FormButton {
+                    showBrowser = true
+                } label: {
+                    if submitting {
+                        ProgressView()
+                    } else {
+                        Text("Open Auth URL")
+                    }
+                }
+                .platformSheet(isPresented: $showBrowser) {
+                    VPNBrowserView(request: challenge.browser) { result in
+                        showBrowser = false
+                        submit {
                             try await viewModel.submitBrowserResult(challenge.target, result: result)
                         }
                     }
@@ -119,14 +87,9 @@ struct VPNAuthChallengeView: View {
                 Text("Browser authentication is not supported on tvOS.")
                     .foregroundStyle(.secondary)
             #endif
-        } else if !challenge.openURL.isEmpty, let url = URL(string: challenge.openURL) {
-            #if !os(tvOS)
-                FormLink(destination: url) {
-                    Text("Open Auth URL")
-                }
-            #endif
-            FormButton("Open Auth URL as QR Code") {
-                showAuthURLQRCode = true
+        } else if challenge.hasLinks {
+            VPNAuthLinksView(links: challenge.links, alert: $alert) {
+                try await viewModel.requestDeviceCode(challenge.target)
             }
         }
     }
@@ -157,17 +120,14 @@ struct VPNAuthChallengeView: View {
         }
     }
 
-    private func perform(_ operation: Phase, action: @escaping () async throws -> Void) {
-        phase = operation
+    private func submit(action: @escaping () async throws -> Void) {
+        submitting = true
         Task {
             do {
                 try await action()
-                if operation == .submitting {
-                    phase = .submitted
-                }
             } catch {
-                phase = .editing
-                alert = AlertState(action: operation == .submitting ? "submit authentication response" : "cancel authentication", error: error)
+                submitting = false
+                alert = AlertState(action: "submit authentication response", error: error)
             }
         }
     }
