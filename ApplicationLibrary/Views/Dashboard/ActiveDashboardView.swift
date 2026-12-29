@@ -70,6 +70,7 @@ import SwiftUI
                     }
                     StartStopButton()
                 }
+                .actionButtonStyle()
                 .focusSection()
             }
             .navigationDestination(isPresented: $showGroups) {

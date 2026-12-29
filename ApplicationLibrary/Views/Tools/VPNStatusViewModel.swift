@@ -3,6 +3,18 @@ import Library
 import Perception
 import SwiftUI
 
+extension VPNEndpointStatus {
+    var stateColor: Color {
+        switch state {
+        case "connected": .green
+        case "auth-pending": .orange
+        case "connecting": .yellow
+        case "error": .red
+        default: Color(.systemGray)
+        }
+    }
+}
+
 @MainActor
 @Perceptible
 final class VPNStatusViewModel: BaseViewModel {
@@ -12,6 +24,10 @@ final class VPNStatusViewModel: BaseViewModel {
 
     deinit {
         try? subscription?.close()
+    }
+
+    func endpoint(tag: String) -> VPNEndpointStatus? {
+        endpoints.first { $0.endpointTag == tag }
     }
 
     func title(for endpoint: VPNEndpointStatus) -> String {
@@ -63,9 +79,9 @@ final class VPNStatusViewModel: BaseViewModel {
         }.value
     }
 
-    func cancelChallenge(_ target: VPNAuthTarget) async throws {
+    func requestDeviceCode(_ target: VPNAuthTarget) async throws {
         try await Task.detached {
-            try CommandTarget.standaloneClient().cancelVPNAuthChallenge(target)
+            try CommandTarget.standaloneClient().requestVPNDeviceCode(target)
         }.value
     }
 

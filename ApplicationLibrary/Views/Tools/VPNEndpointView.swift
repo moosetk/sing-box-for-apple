@@ -4,75 +4,70 @@ import Perception
 import SwiftUI
 
 @MainActor
+struct VPNEndpointSections<Content: View>: View {
+    let viewModel: VPNStatusViewModel
+    let status: VPNEndpointStatus
+    @Binding var alert: AlertState?
+    @ViewBuilder let content: Content
+    #if !os(tvOS)
+        @StateModel private var browserProfile = VPNBrowserProfile()
+    #endif
+
+    var body: some View {
+        let error = status.state == "error" ? status.error : ""
+        Section("Status") {
+            FormTextItem("State", "power") {
+                HStack(spacing: 6) {
+                    Image(systemName: "circle.fill")
+                        .font(.system(size: 8))
+                        .foregroundStyle(status.stateColor)
+                    Text(status.stateText)
+                }
+            }
+            if !status.lastError.isEmpty {
+                FormTextItem("Last Error", status.lastError)
+            }
+            content
+        }
+        .task(id: error) {
+            if !error.isEmpty {
+                alert = AlertState(errorMessage: error)
+            }
+        }
+        if status.hasAuthChallenge {
+            VPNAuthChallengeView(viewModel: viewModel, challenge: status.authChallenge, alert: $alert)
+                .id(status.authChallenge.target.challengeID)
+                #if !os(tvOS)
+                .environmentModel(browserProfile)
+                #endif
+        }
+    }
+}
+
+@MainActor
 struct VPNEndpointView: View {
     let viewModel: VPNStatusViewModel
     let endpointTag: String
     @Environment(\.dismiss) private var dismiss
     @State private var alert: AlertState?
-    @State private var showAuthURLQRCode = false
-    @State private var browserSession: VPNBrowserSession?
 
     private var endpoint: VPNEndpointStatus? {
-        viewModel.endpoints.first { $0.endpointTag == endpointTag }
-    }
-
-    private var error: String {
-        guard let endpoint, !endpoint.hasAuthChallenge else { return "" }
-        return endpoint.error.isEmpty ? endpoint.lastError : endpoint.error
+        viewModel.endpoint(tag: endpointTag)
     }
 
     var body: some View {
         WithPerceptionTracking {
             FormView {
                 if let endpoint {
-                    Section("Status") {
-                        FormTextItem("State", "power") {
-                            HStack(spacing: 6) {
-                                Image(systemName: "circle.fill")
-                                    .font(.system(size: 8))
-                                    .foregroundStyle(stateColor(endpoint.state))
-                                Text(endpoint.stateText)
-                            }
-                        }
+                    VPNEndpointSections(viewModel: viewModel, status: endpoint, alert: $alert) {
                         if endpoint.hasTunnelInfo {
                             tunnelInfoRows(endpoint.tunnelInfo)
                         }
-                    }
-                    if endpoint.hasAuthChallenge {
-                        VPNAuthChallengeView(
-                            viewModel: viewModel,
-                            challenge: endpoint.authChallenge,
-                            alert: $alert,
-                            showAuthURLQRCode: $showAuthURLQRCode,
-                            browserSession: $browserSession
-                        )
-                        .id(endpoint.authChallenge.target.challengeID)
                     }
                 }
             }
             .navigationTitle(endpoint.map(viewModel.title(for:)) ?? "")
             .alert($alert)
-            .sheet(isPresented: $showAuthURLQRCode) {
-                WithPerceptionTracking {
-                    if let endpoint {
-                        URLQRCodeSheet(url: endpoint.authChallenge.openURL, title: String(localized: "Auth URL"))
-                    }
-                }
-            }
-            #if !os(tvOS)
-            .platformSheet(item: $browserSession) { session in
-                VPNBrowserView(request: session.request, onResult: session.onResult)
-            }
-            #endif
-            .task(id: error) { [error] in
-                if !error.isEmpty {
-                    alert = AlertState(errorMessage: error)
-                }
-            }
-            .onChangeCompat(of: endpoint?.authChallenge.target.challengeID) {
-                showAuthURLQRCode = false
-                browserSession = nil
-            }
             .onChangeCompat(of: endpoint == nil) { isNil in
                 if isNil {
                     dismiss()
@@ -128,15 +123,5 @@ struct VPNEndpointView: View {
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .abbreviated
         return formatter.localizedString(for: Date(timeIntervalSince1970: TimeInterval(timestamp)), relativeTo: Date())
-    }
-
-    private func stateColor(_ state: String) -> Color {
-        switch state {
-        case "connected": .green
-        case "auth-pending": .orange
-        case "connecting": .yellow
-        case "error": .red
-        default: Color(.systemGray)
-        }
     }
 }
