@@ -262,6 +262,7 @@ public final class ExtensionPlatformInterface: PlatformInterface, CommandServerH
         tunnel.writeMessage(message)
     }
 
+    private let nwMonitorQueue = DispatchQueue(label: "io.nekohasekai.sfamt.nw-monitor")
     private var nwMonitor: NWPathMonitor?
     private var lastNetworkPath: String?
 
@@ -279,7 +280,7 @@ public final class ExtensionPlatformInterface: PlatformInterface, CommandServerH
                 self.onUpdateDefaultInterface(listener, path)
             }
         }
-        monitor.start(queue: DispatchQueue.global())
+        monitor.start(queue: nwMonitorQueue)
         semaphore.wait()
     }
 
