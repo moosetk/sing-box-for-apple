@@ -215,9 +215,14 @@ EOF
 		| while IFS= read -r f; do printf '%s  %s\n' "$(md5 -q "$f")" "$f"; done ) > "$deb_root/DEBIAN/md5sums"
 	chmod 644 "$deb_root/DEBIAN/md5sums"
 
+	# The self-hosted runner may use a restrictive umask. Only normalize the
+	# packaged files; leave the rest of the workspace and any symlinks alone.
+	find "$deb_root" -type d -exec chmod 755 {} +
+	find "$deb_root" -type f -perm -100 -exec chmod 755 {} +
+	find "$deb_root" -type f ! -perm -100 -exec chmod 644 {} +
+
 	dpkg-deb --root-owner-group -Zxz -z9 -Sextreme --build "$deb_root" "$deb_out"
 	echo "Built $deb_out"
 }
 
 build_deb /var/jb iphoneos-arm64
-build_deb "" iphoneos-arm64e
